@@ -875,3 +875,38 @@ fn Corners__SimplifyLeavesAnOpenSurfaceAsItIs() {
     let e = eval_src("simplify(0.1) polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1]],[[0,1,2],[0,3,1],[1,3,2]]);");
     assert_eq!(e.bodies[0].raw_mesh.as_ref().unwrap().tri_verts.len(), 9);
 }
+
+/// `n` tetrahedra; `join` makes the first vertex of each one the same.
+fn tetrahedra(n: i32, join: bool) -> manifold_rust::impl_mesh::ManifoldImpl {
+    use manifold_rust::{impl_mesh::ManifoldImpl, linalg::Mat3x4};
+    let one = ManifoldImpl::tetrahedron(&Mat3x4::identity());
+    let mut all = one.clone();
+    for i in 1..n {
+        all.vert_pos.extend(&one.vert_pos);
+        all.halfedge.extend(one.halfedge.iter().map(|e| {
+            let vert = |v: i32| if join && v == 0 { 0 } else { v + 4 * i };
+            let mut e = *e;
+            (e.start_vert, e.end_vert) = (vert(e.start_vert), vert(e.end_vert));
+            e.paired_halfedge += 12 * i;
+            e
+        }));
+    }
+    all
+}
+
+// Few run on one core and many on all.
+#[test]
+fn Corners__SolidsThatShareAVertexAreTakenApart() {
+    for n in [2, 4000] {
+        assert!(tetrahedra(n, false).is_2_manifold());
+        let mut mesh = tetrahedra(n, true);
+        assert!(mesh.is_manifold() && !mesh.is_2_manifold());
+        let before = mesh.vert_pos.len();
+        manifold_rust::edge_op::cleanup_topology(&mut mesh);
+        assert!(mesh.is_2_manifold());
+        assert_eq!(mesh.vert_pos.len(), before + n as usize - 1);
+        // One edge that does not lead back to its partner.
+        mesh.halfedge[5].paired_halfedge = 0;
+        assert!(!mesh.is_manifold() && !mesh.is_2_manifold());
+    }
+}

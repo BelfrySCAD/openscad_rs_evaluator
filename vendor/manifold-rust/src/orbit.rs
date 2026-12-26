@@ -200,28 +200,3 @@ proof fn degree_characterizes_fan(edges: Seq<Halfedge>, start: int, s: Set<int>)
 }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-fn ignore_index(_i: usize) {}
-
-/// Given the outgoing edge count from the sorted vertex group, does one
-/// closed walk cover the whole group? No second visited array is needed.
-#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    requires
-        consistent(edges@, vertices as int),
-        start < edges.len(), edges@[start as int].start_vert >= 0,
-        degree == outgoing(edges@, start as int).len(),
-    ensures ok == fan(edges@, start as int, outgoing(edges@, start as int)),
-))]
-pub(crate) fn single_fan(edges: &[Halfedge], vertices: usize, start: usize, degree: usize) -> bool {
-    match walk(edges, vertices, start, ignore_index) {
-        Some(k) => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let s = choose|s: Set<int>| #[trigger] fan(edges@, start as int, s) && s.len() == k;
-                degree_characterizes_fan(edges@, start as int, s);
-            }
-            k == degree
-        }
-        None => false,
-    }
-}

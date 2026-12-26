@@ -11,7 +11,6 @@
 // eliminate it at edge cases. The branch structure must exactly match the
 // C++ to produce identical results.
 
-use std::collections::HashSet;
 
 use crate::cancel::{is_cancelled, CancelToken};
 use crate::disjoint_sets::DisjointSets;
@@ -120,13 +119,16 @@ impl FaceEdge {
     }
 }
 
+/// What `shadow01` finds.
+type Shadow = (i32, Vec2);
+
 #[inline(always)]
 fn shadow01<const EXPAND_P: bool, const FORWARD: bool>(
     a0: usize,
     b1: FaceEdge,
     in_a: &ManifoldImpl,
     in_b: &ManifoldImpl,
-) -> (i32, Vec2) {
+) -> Shadow {
     let (expand_p, forward) = (EXPAND_P, FORWARD);
     let (b1, b1s, b1e) = (b1.edge, b1.start, b1.end);
     let a0x = in_a.vert_pos[a0].x;
@@ -165,9 +167,13 @@ fn shadow01<const EXPAND_P: bool, const FORWARD: bool>(
 // Kernel11 — edge-edge intersection
 // ---------------------------------------------------------------------------
 
+/// `shadow_p` are the shadows of the ends of `p1` on `q1`, and `shadow_q` those of `q1` on `p1`.
+#[inline(always)]
 fn kernel11<const EXPAND_P: bool>(
     p1: FaceEdge,
     q1: FaceEdge,
+    shadow_p: [Shadow; 2],
+    shadow_q: [Shadow; 2],
     in_p: &ManifoldImpl,
     in_q: &ManifoldImpl,
 ) -> (i32, Vec4) {
@@ -181,7 +187,7 @@ fn kernel11<const EXPAND_P: bool>(
 
     let p0 = [p1.start, p1.end];
     for i in 0..2 {
-        let (s01, yz01) = shadow01::<EXPAND_P, true>(p0[i], q1, in_p, in_q);
+        let (s01, yz01) = shadow_p[i];
         if yz01.x.is_finite() {
             s11 += s01 * if i == 0 { -1 } else { 1 };
             if let Some(k) = crate::bracket::record(&mut pair, s01 != 0) {
@@ -193,7 +199,7 @@ fn kernel11<const EXPAND_P: bool>(
 
     let q0 = [q1.start, q1.end];
     for i in 0..2 {
-        let (s10, yz10) = shadow01::<EXPAND_P, false>(q0[i], p1, in_q, in_p);
+        let (s10, yz10) = shadow_q[i];
         if yz10.x.is_finite() {
             s11 += s10 * if i == 0 { -1 } else { 1 };
             if let Some(k) = crate::bracket::record(&mut pair, s10 != 0) {
@@ -226,10 +232,13 @@ fn kernel11<const EXPAND_P: bool>(
 // Kernel02 — vertex-face intersection
 // ---------------------------------------------------------------------------
 
+/// `shadows_b` are the shadows of `a0` on `edges_b`.
+#[inline(always)]
 fn kernel02<const EXPAND_P: bool, const FORWARD: bool>(
     a0: usize,
     b2: usize,
     edges_b: &[FaceEdge; 3],
+    shadows_b: &[Shadow; 3],
     in_a: &ManifoldImpl,
     in_b: &ManifoldImpl,
 ) -> (i32, f64) {
@@ -240,8 +249,7 @@ fn kernel02<const EXPAND_P: bool, const FORWARD: bool>(
     let mut pair = crate::bracket::Bracket::Empty;
     let mut yzz_rl = [Vec3::splat(0.0); 2];
 
-    for edge_b in *edges_b {
-        let (s01, yz01) = shadow01::<EXPAND_P, FORWARD>(a0, edge_b, in_a, in_b);
+    for (edge_b, (s01, yz01)) in edges_b.iter().zip(*shadows_b) {
         if yz01.x.is_finite() {
             s02 += s01
                 * if forward == edge_b.is_forward {
@@ -274,6 +282,18 @@ fn kernel02<const EXPAND_P: bool, const FORWARD: bool>(
         }
     }
     (s02, z02)
+}
+
+/// `kernel02` for one vertex and one face.
+fn winding02<const EXPAND_P: bool, const FORWARD: bool>(
+    a0: usize,
+    b2: usize,
+    in_a: &ManifoldImpl,
+    in_b: &ManifoldImpl,
+) -> (i32, f64) {
+    let edges = [0, 1, 2].map(|i| FaceEdge::load(in_b, 3 * b2 + i));
+    let shadows = edges.map(|b1| shadow01::<EXPAND_P, FORWARD>(a0, b1, in_a, in_b));
+    kernel02::<EXPAND_P, FORWARD>(a0, b2, &edges, &shadows, in_a, in_b)
 }
 
 // ---------------------------------------------------------------------------
@@ -323,8 +343,21 @@ fn kernel12_of<const EXPAND_P: bool, const FORWARD: bool>(
     };
     let edges_b = [0, 1, 2].map(|i| FaceEdge::load(in_b, 3 * b2 + i));
 
-    for vert_a in [edge_a.start_vert as usize, edge_a.end_vert as usize] {
-        let (s, z) = kernel02::<EXPAND_P, FORWARD>(vert_a, b2, &edges_b, in_a, in_b);
+    // Each kernel needs some of these, and each of these is in two kernels.
+    let ends_a = [a1.start, a1.end];
+    let shadows_a =
+        ends_a.map(|a0| edges_b.map(|b1| shadow01::<EXPAND_P, FORWARD>(a0, b1, in_a, in_b)));
+    let shadows_b = [0, 1, 2].map(|i| {
+        let b0 = in_b.halfedge[3 * b2 + i].start_vert as usize;
+        if forward {
+            shadow01::<EXPAND_P, false>(b0, a1, in_b, in_a)
+        } else {
+            shadow01::<EXPAND_P, true>(b0, a1, in_b, in_a)
+        }
+    });
+
+    for (vert_a, shadows_a) in ends_a.into_iter().zip(&shadows_a) {
+        let (s, z) = kernel02::<EXPAND_P, FORWARD>(vert_a, b2, &edges_b, shadows_a, in_a, in_b);
         if z.is_finite() {
             x12 += s * if (vert_a == edge_a.start_vert as usize) == forward {
                 1
@@ -340,11 +373,16 @@ fn kernel12_of<const EXPAND_P: bool, const FORWARD: bool>(
         }
     }
 
-    for edge_b in edges_b {
+    for (i, edge_b) in edges_b.into_iter().enumerate() {
+        let on_b = shadows_a.map(|s| s[i]);
+        let mut on_a = [shadows_b[i], shadows_b[(i + 1) % 3]];
+        if !edge_b.is_forward {
+            on_a.swap(0, 1);
+        }
         let (s, xyzz) = if forward {
-            kernel11::<EXPAND_P>(a1, edge_b, in_p, in_q)
+            kernel11::<EXPAND_P>(a1, edge_b, on_b, on_a, in_p, in_q)
         } else {
-            kernel11::<EXPAND_P>(edge_b, a1, in_p, in_q)
+            kernel11::<EXPAND_P>(edge_b, a1, on_a, on_b, in_p, in_q)
         };
         if xyzz.x.is_finite() {
             x12 -= s * if edge_b.is_forward { 1 } else { -1 };
@@ -399,30 +437,34 @@ pub(super) fn intersect12(
     // final stable sort below fully orders the unique (edge, face) pairs, so
     // the parallel path is bit-identical to the sequential one.
     let n = a.halfedge.len();
-    let per_edge: Vec<Vec<([i32; 2], i32, Vec3)>> =
-        crate::par::maybe_par_map_ct(n, 10_000, token, |query_idx| {
+    // A few edges can still hit very many faces, so those count too.
+    let chunk = if n + b.num_tri() < 10_000 { n.max(1) } else { (n / 256).clamp(1, 256) };
+    let chunks: Vec<Vec<([i32; 2], i32, Vec3)>> =
+        crate::par::maybe_par_map_ct(n.div_ceil(chunk), 2, token, |c| {
             let mut local: Vec<([i32; 2], i32, Vec3)> = Vec::new();
-            if !a.halfedge[query_idx].is_forward() {
-                return local;
-            }
-            let query = BBox::from_points(
-                a.vert_pos[a.halfedge[query_idx].start_vert as usize],
-                a.vert_pos[a.halfedge[query_idx].end_vert as usize],
-            );
-            collider.collisions_one(&query, query_idx, |query_idx, face_idx| {
-                let (x, v) = kernel12(query_idx, face_idx, a, b, in_p, in_q, expand_p, forward);
-                if v.x.is_finite() {
-                    let pair = if forward {
-                        [query_idx as i32, face_idx as i32]
-                    } else {
-                        [face_idx as i32, query_idx as i32]
-                    };
-                    local.push((pair, x, v));
+            for query_idx in c * chunk..n.min((c + 1) * chunk) {
+                if !a.halfedge[query_idx].is_forward() {
+                    continue;
                 }
-            });
+                let query = BBox::from_points(
+                    a.vert_pos[a.halfedge[query_idx].start_vert as usize],
+                    a.vert_pos[a.halfedge[query_idx].end_vert as usize],
+                );
+                collider.collisions_one(&query, query_idx, |query_idx, face_idx| {
+                    let (x, v) = kernel12(query_idx, face_idx, a, b, in_p, in_q, expand_p, forward);
+                    if v.x.is_finite() {
+                        let pair = if forward {
+                            [query_idx as i32, face_idx as i32]
+                        } else {
+                            [face_idx as i32, query_idx as i32]
+                        };
+                        local.push((pair, x, v));
+                    }
+                });
+            }
             local
         })?;
-    for local in per_edge {
+    for local in chunks {
         for (pair, x, v) in local {
             result.p1q2.push(pair);
             result.x12.push(x);
@@ -517,11 +559,9 @@ pub(super) fn winding03(
     }
 
     // Find unique component representatives
-    let mut components = HashSet::new();
-    for v in 0..a.vert_pos.len() {
-        components.insert(u_a.find(v as u32));
-    }
-    let verts: Vec<usize> = components.into_iter().map(|v| v as usize).collect();
+    let verts: Vec<usize> = (0..a.vert_pos.len())
+        .filter(|&v| u_a.find(v as u32) as usize == v)
+        .collect();
 
     // Post-scan check, matching C++ boolean3.cpp:456.
     if is_cancelled(token) {
@@ -553,17 +593,17 @@ pub(super) fn winding03(
     // For each representative vert, query the BVH and sum kernel02 winding
     // contributions. The sums are integers, so accumulation order is
     // irrelevant and the per-vert work can run in parallel bit-exactly.
+    let threshold = if b.num_tri() < 10_000 { 1_000 } else { 2 };
     let sums: Vec<(usize, i32)> =
-        crate::par::maybe_par_map_ct(query_boxes.len(), 1_000, token, |qi| {
+        crate::par::maybe_par_map_ct(query_boxes.len(), threshold, token, |qi| {
             let (vi, ref qbox) = query_boxes[qi];
             let mut sum = 0i32;
             collider.collisions_one(qbox, 0, |_qi, face_idx| {
-                let edges = [0, 1, 2].map(|i| FaceEdge::load(b, 3 * face_idx + i));
                 let (s02, z02) = match (expand_p, forward) {
-                    (true, true) => kernel02::<true, true>(vi, face_idx, &edges, a, b),
-                    (true, false) => kernel02::<true, false>(vi, face_idx, &edges, a, b),
-                    (false, true) => kernel02::<false, true>(vi, face_idx, &edges, a, b),
-                    (false, false) => kernel02::<false, false>(vi, face_idx, &edges, a, b),
+                    (true, true) => winding02::<true, true>(vi, face_idx, a, b),
+                    (true, false) => winding02::<true, false>(vi, face_idx, a, b),
+                    (false, true) => winding02::<false, true>(vi, face_idx, a, b),
+                    (false, false) => winding02::<false, false>(vi, face_idx, a, b),
                 };
                 if z02.is_finite() {
                     sum += s02 * if forward { 1 } else { -1 };

@@ -14,7 +14,7 @@ use crate::types::{next_halfedge, Halfedge};
 
 #[path = "edge_op_orbits.rs"]
 mod orbits;
-use orbits::{dedupe_orbit, orbit_owners, ORBIT_PAR_THRESHOLD};
+use orbits::dedupe_orbit;
 
 #[path = "edge_op_flag_passes.rs"]
 mod flag_passes;
@@ -530,48 +530,30 @@ pub fn recursive_edge_swap(
 /// Finds vertices where multiple halfedge cycles meet (pinched verts) and
 /// splits them into separate vertices — one per cycle.
 pub fn split_pinched_verts(mesh: &mut ManifoldImpl) {
-    // With the owners known (`orbit_owners`), walk only the pinched orbits, in
-    // the order the sequential scan below reaches them.
-    if let Some(owners) = orbit_owners(&mesh.halfedge, ORBIT_PAR_THRESHOLD, |h| h.start_vert >= 0) {
-        let mut vert_processed = vec![false; mesh.vert_pos.len()];
-        for i in owners {
-            let vert = mesh.halfedge[i].start_vert as usize;
-            if vert_processed.get(vert) != Some(&true) {
-                if vert < vert_processed.len() {
-                    vert_processed[vert] = true;
-                }
-                continue;
-            }
-            let new_pos = mesh.vert_pos[vert];
-            mesh.vert_pos.push(new_pos);
-            let new_vert = (mesh.vert_pos.len() - 1) as i32;
-            let mut current = i;
-            loop {
-                let paired = mesh.halfedge[current].paired_halfedge;
-                current = next_halfedge(paired) as usize;
-                mesh.halfedge[current].start_vert = new_vert;
-                let curr_paired = mesh.halfedge[current].paired_halfedge;
-                mesh.halfedge[curr_paired as usize].end_vert = new_vert;
-                if current == i {
-                    break;
-                }
-            }
-        }
+    split_pinched_from(mesh, orbit_starts(mesh));
+}
+
+/// The halfedges to look for a pinched vert or a duplicate edge from: those of the verts that have
+/// one, or all of them when the pairing is not complete.
+fn orbit_starts(mesh: &ManifoldImpl) -> Vec<usize> {
+    crate::types::strict::edges_of_odd_vertices(&mesh.halfedge, mesh.vert_pos.len())
+        .unwrap_or_else(|| (0..mesh.halfedge.len()).collect())
+}
+
+fn split_pinched_from(mesh: &mut ManifoldImpl, starts: Vec<usize>) {
+    if starts.is_empty() {
         return;
     }
     let n_edges = mesh.halfedge.len();
     let mut vert_processed = vec![false; mesh.vert_pos.len()];
     let mut halfedge_processed = vec![false; n_edges];
 
-    let mut i = 0;
-    while i < n_edges {
+    for i in starts {
         if halfedge_processed[i] {
-            i += 1;
             continue;
         }
         let vert = mesh.halfedge[i].start_vert;
         if vert < 0 {
-            i += 1;
             continue;
         }
         let vert = vert as usize;
@@ -623,7 +605,6 @@ pub fn split_pinched_verts(mesh: &mut ManifoldImpl) {
                 }
             }
         }
-        i += 1;
     }
 }
 
@@ -817,35 +798,18 @@ pub fn dedupe_edges(mesh: &mut ManifoldImpl) {
     let max_iterations = mesh.halfedge.len(); // safety bound
     for _iteration in 0..max_iterations {
         let n_edges = mesh.halfedge.len();
-        // Orbit by orbit in parallel if every orbit is a closed cycle (see
-        // `orbit_owners`), else sequentially; both give the same list.
-        let valid = |h: &Halfedge| h.start_vert >= 0 && h.end_vert >= 0;
-        let duplicates: Vec<usize> = match orbit_owners(&mesh.halfedge, ORBIT_PAR_THRESHOLD, valid)
-        {
-            Some(owners) => {
-                let m: &ManifoldImpl = mesh;
-                crate::par::maybe_par_map(owners.len(), ORBIT_PAR_THRESHOLD / 8, |k| {
-                    let mut dups = Vec::new();
-                    dedupe_orbit(m, owners[k], n_edges, |_| {}, &mut dups);
-                    dups
-                })
-                .concat()
+        let starts = orbit_starts(mesh);
+        if starts.is_empty() {
+            break;
+        }
+        let mut processed = vec![false; n_edges];
+        let mut duplicates: Vec<usize> = Vec::new();
+        for i in starts {
+            let h = &mesh.halfedge[i];
+            if !processed[i] && h.start_vert >= 0 && h.end_vert >= 0 {
+                dedupe_orbit(mesh, i, n_edges, |c| processed[c] = true, &mut duplicates);
             }
-            None => {
-                let mut processed = vec![false; n_edges];
-                let mut duplicates: Vec<usize> = Vec::new();
-                for i in 0..n_edges {
-                    if processed[i] {
-                        continue;
-                    }
-                    if !valid(&mesh.halfedge[i]) {
-                        continue;
-                    }
-                    dedupe_orbit(mesh, i, n_edges, |c| processed[c] = true, &mut duplicates);
-                }
-                duplicates
-            }
-        };
+        }
 
         if duplicates.is_empty() {
             break;
@@ -901,8 +865,11 @@ pub fn cleanup_topology(mesh: &mut ManifoldImpl) {
     if mesh.halfedge.is_empty() {
         return;
     }
-    split_pinched_verts(mesh);
-    dedupe_edges(mesh);
+    let starts = orbit_starts(mesh);
+    if !starts.is_empty() {
+        split_pinched_from(mesh, starts);
+        dedupe_edges(mesh);
+    }
 }
 
 /// Collapses short edges and colinear edges, and swaps degenerate edge diagonals.

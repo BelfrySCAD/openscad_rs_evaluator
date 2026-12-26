@@ -453,51 +453,33 @@ pub use face_op_triangulate::{face2tri, face2tri_ct};
 ///
 /// Mirrors `Manifold::Impl::ReorderHalfedges` in `src/sort.cpp`.
 pub fn reorder_halfedges(mesh: &mut ManifoldImpl) {
-    let num_tri = mesh.halfedge.len() / 3;
-
-    // Step 1: rotate each triangle so smallest start_vert is first
-    for tri in 0..num_tri {
-        let base = tri * 3;
-        let face = [
-            mesh.halfedge[base],
-            mesh.halfedge[base + 1],
-            mesh.halfedge[base + 2],
-        ];
-        if face[0].start_vert < 0 {
-            continue;
-        }
+    // How far each triangle turns to put its smallest start_vert first.
+    let old = std::mem::take(&mut mesh.halfedge);
+    let turn: Vec<u8> = crate::par::maybe_par_map(old.len() / 3, 10_000, |tri| {
+        let v = [0, 1, 2].map(|i| old[3 * tri + i].start_vert);
         let mut index = 0;
-        for i in 1..3 {
-            if face[i].start_vert < face[index].start_vert {
-                index = i;
-            }
-        }
-        for i in 0..3 {
-            mesh.halfedge[base + i] = face[(index + i) % 3];
-        }
-    }
-
-    // Step 2: fix paired_halfedge references
-    for tri in 0..num_tri {
-        for i in 0..3 {
-            let base = tri * 3 + i;
-            let curr = mesh.halfedge[base];
-            if curr.start_vert < 0 {
-                break; // skip collapsed triangle
-            }
-            if curr.paired_halfedge < 0 {
-                continue; // unpaired halfedge
-            }
-            let opp_face = curr.paired_halfedge as usize / 3;
-            let mut index = -1i32;
-            for j in 0..3 {
-                if curr.start_vert == mesh.halfedge[opp_face * 3 + j].end_vert {
-                    index = j as i32;
+        if v[0] >= 0 {
+            for i in 1..3 {
+                if v[i] < v[index] {
+                    index = i;
                 }
             }
-            mesh.halfedge[base].paired_halfedge = opp_face as i32 * 3 + index;
         }
-    }
+        index as u8
+    });
+    let turned = |tri: usize, i: usize| &old[3 * tri + (turn[tri] as usize + i) % 3];
+    mesh.halfedge = crate::par::maybe_par_map(old.len(), 10_000, |e| {
+        let mut curr = *turned(e / 3, e % 3);
+        // Collapsed triangles and unpaired halfedges stay as they are.
+        if turned(e / 3, 0).start_vert >= 0 && curr.start_vert >= 0 && curr.paired_halfedge >= 0 {
+            let opp_face = curr.paired_halfedge as usize / 3;
+            let index = (0..3)
+                .rfind(|&j| curr.start_vert == turned(opp_face, j).end_vert)
+                .map_or(-1, |j| j as i32);
+            curr.paired_halfedge = 3 * opp_face as i32 + index;
+        }
+        curr
+    });
 }
 
 // -----------------------------------------------------------------------

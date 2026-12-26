@@ -111,22 +111,30 @@ pub fn reindex_verts(mesh: &mut ManifoldImpl, vert_new2old: &[i32], old_num_vert
 pub fn get_face_box_morton(mesh: &ManifoldImpl) -> (Vec<BBox>, Vec<u32>) {
     let num_tri = mesh.num_tri();
     let bbox = mesh.bbox;
-    crate::par::maybe_par_map(num_tri, PAR_THRESHOLD, |face| {
+    let removed = |face: usize| mesh.halfedge[3 * face].paired_halfedge < 0;
+    let corners = |face: usize| {
+        [0, 1, 2].map(|i| mesh.vert_pos[mesh.halfedge[3 * face + i].start_vert as usize])
+    };
+    let boxes = crate::par::maybe_par_map(num_tri, PAR_THRESHOLD, |face| {
         let mut face_box = BBox::default();
-        if mesh.halfedge[3 * face].paired_halfedge < 0 {
-            return (face_box, K_NO_CODE);
+        if !removed(face) {
+            for pos in corners(face) {
+                face_box.union_point(pos);
+            }
+        }
+        face_box
+    });
+    let mortons = crate::par::maybe_par_map(num_tri, PAR_THRESHOLD, |face| {
+        if removed(face) {
+            return K_NO_CODE;
         }
         let mut center = Vec3::new(0.0, 0.0, 0.0);
-        for i in 0..3 {
-            let pos = mesh.vert_pos[mesh.halfedge[3 * face + i].start_vert as usize];
+        for pos in corners(face) {
             center = center + pos;
-            face_box.union_point(pos);
         }
-        center = center / 3.0;
-        (face_box, morton_code_impl(center, &bbox))
-    })
-    .into_iter()
-    .unzip()
+        morton_code_impl(center / 3.0, &bbox)
+    });
+    (boxes, mortons)
 }
 
 // -----------------------------------------------------------------------

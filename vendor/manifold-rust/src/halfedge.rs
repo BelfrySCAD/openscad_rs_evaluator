@@ -56,51 +56,35 @@ pub(crate) fn triangle_next(i: usize, len: usize) -> usize {
 
 /// Each triangle is wholly removed or has three live corners. Each live
 /// edge has a reciprocal, oppositely directed partner with distinct endpoints.
-/// Compare the back link as usize so a large index can never alias a small one.
-#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == consistent(edges@, vertices as int)))]
 pub(crate) fn consistent_halfedges(edges: &[Halfedge], vertices: usize) -> bool {
-    if edges.len() % 3 != 0 {
+    edges.len() % 3 == 0
+        && crate::par::maybe_par_all(edges.len(), 10_000, || (), |i, _| {
+            edge_consistent(edges, vertices, i)
+        })
+}
+
+/// Compare the back link as usize so a large index can never alias a small one.
+fn edge_consistent(edges: &[Halfedge], vertices: usize, i: usize) -> bool {
+    let h = &edges[i];
+    if h.start_vert == -1 && h.end_vert == -1 && h.paired_halfedge == -1 {
+        return true;
+    }
+    if h.start_vert < 0
+        || h.start_vert as usize >= vertices
+        || h.end_vert < 0
+        || h.end_vert as usize >= vertices
+        || h.end_vert != edges[triangle_next(i, edges.len())].start_vert
+        || h.start_vert == h.end_vert
+        || h.paired_halfedge < 0
+        || h.paired_halfedge as usize >= edges.len()
+    {
         return false;
     }
-    let mut i = 0usize;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            edges.len() % 3 == 0,
-            i <= edges.len(),
-            forall|j: int| 0 <= j < i ==> consistent_at(edges@, vertices as int, j),
-        decreases edges.len() - i
-    ))]
-    while i < edges.len() {
-        let h = &edges[i];
-        if !(h.start_vert == -1 && h.end_vert == -1 && h.paired_halfedge == -1) {
-            let next = triangle_next(i, edges.len());
-            if h.start_vert < 0
-                || h.start_vert as usize >= vertices
-                || h.end_vert < 0
-                || h.end_vert as usize >= vertices
-                || h.end_vert != edges[next].start_vert
-                || h.start_vert == h.end_vert
-                || h.paired_halfedge < 0
-                || h.paired_halfedge as usize >= edges.len()
-            {
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(!consistent_at(edges@, vertices as int, i as int)); }
-                return false;
-            }
-            let paired = &edges[h.paired_halfedge as usize];
-            if paired.paired_halfedge < 0
-                || paired.paired_halfedge as usize != i
-                || h.start_vert != paired.end_vert
-                || h.end_vert != paired.start_vert
-            {
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(!consistent_at(edges@, vertices as int, i as int)); }
-                return false;
-            }
-        }
-        i += 1;
-    }
-    true
+    let paired = &edges[h.paired_halfedge as usize];
+    paired.paired_halfedge >= 0
+        && paired.paired_halfedge as usize == i
+        && h.start_vert == paired.end_vert
+        && h.end_vert == paired.start_vert
 }
 
 /// Return the next halfedge in a complete i32-indexed triangle.

@@ -472,6 +472,7 @@ dependencies = [
  "manifold-rust",
  "miniz_oxide 0.9.1",
  "openscad_rs_parser",
+ "rayon",
  "robust",
  "rustc-hash",
  "serde",

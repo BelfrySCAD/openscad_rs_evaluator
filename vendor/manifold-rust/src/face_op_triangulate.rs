@@ -398,22 +398,35 @@ pub fn face2tri_ct(
 
     // Cross-face pairing: connect each face-boundary output halfedge to its
     // counterpart via the original assembly pairing.
-    for edge in 0..face_halfedge.len() {
-        let tri_edge = contour2tri[edge];
-        if tri_edge < 0 {
-            continue;
-        }
-        let pair = face_halfedge[edge].paired_halfedge;
-        if pair < 0 {
-            continue;
-        }
-        let pair_tri = contour2tri[pair as usize];
-        debug_assert!(
-            pair_tri >= 0,
-            "boundary edge did not triangulate with its pair"
-        );
-        new_halfedge[tri_edge as usize].paired_halfedge = pair_tri;
+    // In the same runs of faces: the edges of a run lie in the run's own triangles.
+    let mut runs = Vec::with_capacity(num_faces / FACES_PER_RUN + 1);
+    let mut rest: &mut [Halfedge] = &mut new_halfedge;
+    for f0 in (0..num_faces).step_by(FACES_PER_RUN) {
+        let f1 = (f0 + FACES_PER_RUN).min(num_faces);
+        let (run, r) =
+            std::mem::take(&mut rest).split_at_mut(3 * (tri_offset[f1] - tri_offset[f0]));
+        rest = r;
+        runs.push((
+            face_edge[f0] as usize..face_edge[f1] as usize,
+            3 * tri_offset[f0],
+            run,
+        ));
     }
+    crate::par::maybe_par_for_each(runs, 2, |(edges, base, run)| {
+        for edge in edges {
+            let tri_edge = contour2tri[edge];
+            let pair = face_halfedge[edge].paired_halfedge;
+            if tri_edge < 0 || pair < 0 {
+                continue;
+            }
+            let pair_tri = contour2tri[pair as usize];
+            debug_assert!(
+                pair_tri >= 0,
+                "boundary edge did not triangulate with its pair"
+            );
+            run[tri_edge as usize - base].paired_halfedge = pair_tri;
+        }
+    });
 
     mesh.halfedge = new_halfedge;
     mesh.face_normal = tri_normal;

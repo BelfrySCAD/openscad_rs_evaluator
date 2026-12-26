@@ -25,6 +25,7 @@
 // Cancellation (`CancelToken`) and progress (`ProgressReporter`) are both
 // threaded down to every pairwise boolean; see `evaluate_with_token_and_progress`.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
@@ -93,6 +94,15 @@ impl CsgLeafNode {
             // in-place) — discarding its return value silently drops the lazy
             // transform.
             self.p_impl.transform(&self.transform)
+        }
+    }
+
+    /// [`get_impl`](Self::get_impl) without a copy when there is no transform.
+    fn impl_ref(&self) -> Cow<'_, ManifoldImpl> {
+        if self.transform == Mat3x4::identity() {
+            Cow::Borrowed(&self.p_impl)
+        } else {
+            Cow::Owned(self.get_impl())
         }
     }
 
@@ -415,8 +425,8 @@ fn simple_boolean(
     if is_cancelled(token) {
         return CsgLeafNode::cancelled();
     }
-    let impl_a = a.get_impl();
-    let impl_b = b.get_impl();
+    let impl_a = a.impl_ref();
+    let impl_b = b.impl_ref();
     // Engine selection: CSG evaluation honors the process-global default
     // (types::BooleanConfig). With the default (Exact) this call resolves to
     // boolean3::boolean_with_token — behavior byte-identical to before the

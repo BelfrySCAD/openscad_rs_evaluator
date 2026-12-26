@@ -6,6 +6,7 @@
 
 use crate::geom::*;
 use manifold_rust::linalg::{max3, min3};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 type Point = [f64; 3];
@@ -132,12 +133,13 @@ impl ContactGrid {
         }
         self.tris.push(tri);
     }
-    /// Whether a triangle in the grid faces this one on the same plane.
-    fn touches(&self, points: [Vec3; 3], reach: f64) -> bool {
+    /// Whether one of the first `n` triangles in the grid faces this one on the same plane.
+    fn touches(&self, n: usize, points: [Vec3; 3], reach: f64) -> bool {
         let Some(tri) = Tri::new(points) else { return false };
         let against = |id: &usize| {
             let t = &self.tris[*id];
-            dot(tri.normal, t.normal) <= -0.5
+            *id < n
+                && dot(tri.normal, t.normal) <= -0.5
                 && t.bounds.does_overlap_box(&tri.bounds)
                 && (t.is_plane_of(&tri, reach) || tri.is_plane_of(t, reach))
         };
@@ -265,19 +267,29 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
             continue;
         }
         let part = Part { mesh: parts[i].get_mesh_gl64(-1) };
-        let mut moves = vec![false; part.mesh.num_vert()];
+        // Each triangle that can touch those before it, with how many the grid had then. That lets all
+        // of them be tested at once.
+        let mut tests = vec![];
         for t in part.tris() {
             let points = t.map(|v| part.at(v));
             let bounds = box_of(points[0], points[1], points[2]);
             let in_any = |boxes: &[Box3]| boxes.iter().any(|b| b.does_overlap_box(&bounds));
-            if in_any(&before) && grid.touches(points, reach) {
-                t.iter().for_each(|v| moves[*v] = true);
+            if in_any(&before) {
+                tests.push((t, grid.tris.len()));
             }
             if in_any(&after) {
                 grid.add(points, reach);
             }
         }
-        if moves.contains(&true) {
+        let touching: Vec<[usize; 3]> = tests
+            .into_par_iter()
+            .with_min_len(256)
+            .filter(|(t, n)| grid.touches(*n, t.map(|v| part.at(v)), reach))
+            .map(|(t, _)| t)
+            .collect();
+        if !touching.is_empty() {
+            let mut moves = vec![false; part.mesh.num_vert()];
+            touching.into_iter().flatten().for_each(|v| moves[v] = true);
             parts[i] = part.grow(&parts[i], &moves, eps, &mut moved_from);
             meets.extend(before);
         }

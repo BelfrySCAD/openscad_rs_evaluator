@@ -39,6 +39,7 @@ A Rust port of `openscad_cpp_evaluator` 1.75.2 (commit `3e46b97`) and `openscad_
 
 - Speed: compare instructions retired (`/usr/bin/time -l`), and the STL must stay the same. What runs
   most is `quick_step` in `vm.rs`; a call must not allocate (`TrailView` is a counted level, not an `Rc`).
+  A large union is as slow as its parts that run on one core: `MANIFOLD_TIMING=1` prints its steps.
 
 ## Kept on purpose
 

@@ -325,8 +325,9 @@ impl ManifoldImpl {
         // edge key (duplicate directed edges in degenerate/intermediate
         // meshes) the tie must break on original halfedge-index order, so we
         // use a stable sort to stay bit-identical to C++.
-        let mut ids: Vec<usize> = (0..num_halfedge).collect();
-        ids.sort_by_key(|&i| edge_keys[i]);
+        let mut keyed: Vec<(u64, usize)> = edge_keys.into_iter().zip(0..).collect();
+        crate::par::maybe_par_sort_by_key(&mut keyed, 10_000, |k| k.0);
+        let mut ids: Vec<usize> = keyed.into_iter().map(|k| k.1).collect();
 
         // ids[0..num_edge] = backward halfedges (startVert > endVert), sorted by (min,max)
         // ids[num_edge..] = forward halfedges (startVert < endVert), sorted by (min,max)
@@ -471,7 +472,8 @@ impl ManifoldImpl {
     /// Allocates fresh unique mesh IDs and remaps all triRef.meshID values.
     /// This ensures boolean results don't collide with source mesh IDs.
     pub fn increment_mesh_ids(&mut self) {
-        use std::collections::{BTreeMap, HashMap};
+        use rustc_hash::FxHashMap;
+        use std::collections::BTreeMap;
 
         // Build old -> new ID mapping. Iteration order determines which old
         // ID gets which fresh ID, so it must be sorted like C++ std::map.
@@ -482,7 +484,7 @@ impl ManifoldImpl {
             return;
         }
         let first_mesh_id = reserve_ids(num_mesh_ids) as i32;
-        let mut old2new: HashMap<i32, i32> = HashMap::new();
+        let mut old2new: FxHashMap<i32, i32> = FxHashMap::default();
         for (next_mesh_id, (old_id, relation)) in (first_mesh_id..).zip(old_transforms) {
             old2new.insert(old_id, next_mesh_id);
             self.mesh_relation
@@ -491,11 +493,11 @@ impl ManifoldImpl {
         }
 
         // Update all triRef.meshID
-        for tri_ref in &mut self.mesh_relation.tri_ref {
+        crate::par::maybe_par_for_each_mut(&mut self.mesh_relation.tri_ref, 10_000, |tri_ref| {
             if let Some(&new_id) = old2new.get(&tri_ref.mesh_id) {
                 tri_ref.mesh_id = new_id;
             }
-        }
+        });
     }
 
     // -----------------------------------------------------------------------

@@ -46,6 +46,25 @@ fn is_internal(node: i32) -> bool {
     node % 2 == 1
 }
 
+/// Set and return the box of `node`. `boxes` are the nodes from `base` on that its subtree has: a
+/// subtree over the leaves `first..=last` lies within the nodes `2 * first..2 * last + 2`, so the two
+/// halves share none and can be done side by side.
+fn refit(children: &[[i32; 2]], boxes: &mut [BBox], base: usize, node: i32) -> BBox {
+    if is_internal(node) {
+        let [c1, c2] = children[node_to_internal(node) as usize];
+        // The first half ends with leaf `c1 / 2`, the second starts with leaf `c2 / 2`.
+        let split = 2 * (c2 / 2) as usize;
+        let (left, right) = boxes.split_at_mut(split - base);
+        let (b1, b2) = crate::par::maybe_join(
+            left.len().min(right.len()) > 10_000,
+            || refit(children, left, base, c1),
+            || refit(children, right, split, c2),
+        );
+        boxes[node as usize - base] = b1.union_box(&b2);
+    }
+    boxes[node as usize - base]
+}
+
 /// Face BVH matching the C++ Collider's storage layout exactly: one interleaved
 /// node array (leaves at even indices, internals at odd), the radix-tree
 /// topology, and parent links for bottom-up box refits. Leaf boxes live inside
@@ -55,7 +74,6 @@ fn is_internal(node: i32) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Collider {
     node_bbox: Vec<BBox>,             // AABBs for all nodes (2*num_leaves - 1)
-    node_parent: Vec<i32>,            // parent node per node (-1 at root)
     internal_children: Vec<[i32; 2]>, // child pairs for internal nodes (num_leaves - 1)
 }
 
@@ -76,12 +94,17 @@ impl Collider {
         }
         let num_nodes = 2 * n - 1;
         let mut collider = Self {
-            node_bbox: vec![BBox::default(); num_nodes],
-            node_parent: vec![-1; num_nodes],
-            internal_children: vec![[-1, -1]; n.saturating_sub(1)],
+            node_bbox: crate::par::maybe_par_map(num_nodes, 10_000, |i| {
+                if i % 2 == 0 {
+                    leaf_bbox[i / 2]
+                } else {
+                    BBox::default()
+                }
+            }),
+            internal_children: Vec::new(),
         };
         collider.create_radix_tree(&leaf_morton);
-        collider.update_boxes(leaf_bbox);
+        collider.build_internal_boxes();
         collider
     }
 
@@ -94,7 +117,7 @@ impl Collider {
     }
 
     /// Build radix tree from sorted Morton codes (matches C++ CreateRadixTree).
-    /// Only fills in topology (internal_children, node_parent); boxes are
+    /// Only fills in topology (internal_children); boxes are
     /// populated afterwards by update_boxes.
     fn create_radix_tree(&mut self, leaf_morton: &[u32]) {
         let num_leaves = leaf_morton.len();
@@ -165,7 +188,7 @@ impl Collider {
         };
 
         // For each internal node, find its range and split point
-        for internal in 0..num_internal {
+        self.internal_children = crate::par::maybe_par_map(num_internal, 10_000, |internal| {
             let i = internal as i32;
             let mut first = i;
             let mut last = range_end(i);
@@ -194,46 +217,14 @@ impl Collider {
                 child1
             };
 
-            self.internal_children[internal] = [child1, child2];
-            let node = internal_to_node(i);
-            self.node_parent[child1 as usize] = node;
-            self.node_parent[child2 as usize] = node;
-        }
+            [child1, child2]
+        });
     }
 
-    /// Refit internal boxes bottom-up from the leaf boxes already present in
-    /// node_bbox, using the parent links (matches C++ BuildInternalBoxes).
+    /// Refit internal boxes from the leaf boxes already present in node_bbox.
     fn build_internal_boxes(&mut self) {
-        let num_leaves = self.num_leaves();
-        let num_internal = self.internal_children.len();
-        if num_internal == 0 {
-            return;
-        }
-        let mut counter = vec![0u32; num_internal];
-
-        for leaf in 0..num_leaves {
-            let mut node = leaf_to_node(leaf as i32);
-            loop {
-                let parent = self.node_parent[node as usize];
-                if parent < 0 {
-                    break; // at root
-                }
-                let internal = node_to_internal(parent);
-                if internal < 0 || internal >= num_internal as i32 {
-                    break;
-                }
-                let idx = internal as usize;
-                counter[idx] += 1;
-                if counter[idx] < 2 {
-                    break; // wait for second child
-                }
-                // Both children ready, compute union
-                let [c1, c2] = self.internal_children[idx];
-                let b1 = self.node_bbox[c1 as usize];
-                let b2 = self.node_bbox[c2 as usize];
-                self.node_bbox[parent as usize] = b1.union_box(&b2);
-                node = parent;
-            }
+        if !self.internal_children.is_empty() {
+            refit(&self.internal_children, &mut self.node_bbox, 0, K_ROOT);
         }
     }
 
@@ -252,7 +243,10 @@ impl Collider {
         }
         // No internal nodes (0-1 leaves): no collisions, matching C++
         // Collisions' early return on internalChildren_.empty().
-        if self.internal_children.is_empty() {
+        // Most queries of a large mesh against a small one end at the box of the whole.
+        if self.internal_children.is_empty()
+            || !query.does_overlap_box(&self.node_bbox[K_ROOT as usize])
+        {
             return;
         }
         self.traverse_bvh(query, query_idx, false, &mut record);

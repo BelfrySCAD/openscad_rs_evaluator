@@ -29,11 +29,8 @@
 //                         `collapse_colinear_edges`, `swap_degenerates`
 //                         (filter; collapses/swaps stay sequential)  100,001 halfedges
 //                                                                    (FLAG_PAR_THRESHOLD)
-//   edge_op_orbits.rs     `orbit_owners` for `split_pinched_verts` and
-//                         `dedupe_edges` (walks capped at 64 steps,
-//                         then one sequential pass)                  100,001 halfedges
-//                                                                    (ORBIT_PAR_THRESHOLD)
-//                         `dedupe_edges` per-owner orbit map         12,500 owners
+//   strict.rs, halfedge.rs topology checks, per vertex and per edge  5,000 / 10,000
+//   collider.rs           tree, boxes (`maybe_join` for the refit)   10,000 leaves
 //   sdf.rs                level-set voxel evaluation                 10,000 voxels
 //   minkowski.rs          per-face hull maps                         8
 //   robust/intersection_graph.rs (via progress.rs) map_ct stages     64 / 16
@@ -361,6 +358,35 @@ where
         }
     }
     Some(false)
+}
+
+/// Whether `f` holds for every index in `0..n`, with scratch made by `init` for each job.
+pub fn maybe_par_all<L, I, F>(n: usize, threshold: usize, init: I, f: F) -> bool
+where
+    I: Fn() -> L + Sync + Send,
+    F: Fn(usize, &mut L) -> bool + Sync + Send,
+{
+    maybe_par_any_ct(n, threshold, None, init, |i, l| !f(i, l)) == Some(false)
+}
+
+/// Run both, side by side when `parallel`.
+#[cfg(feature = "parallel")]
+pub fn maybe_join<A: Send, B: Send>(
+    parallel: bool,
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if parallel {
+        rayon::join(a, b)
+    } else {
+        (a(), b())
+    }
+}
+
+/// Sequential fallback: identical output to the parallel version.
+#[cfg(not(feature = "parallel"))]
+pub fn maybe_join<A, B>(_parallel: bool, a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
 }
 
 #[cfg(test)]

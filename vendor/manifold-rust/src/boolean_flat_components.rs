@@ -295,11 +295,18 @@ pub(super) fn label_components(mesh: &ManifoldImpl) -> (Vec<u32>, usize) {
 pub(super) fn largest_triangles(mesh: &ManifoldImpl, comp: &[u32], num_comp: usize) -> Vec<u32> {
     let mut best_len = vec![-1.0f64; num_comp];
     let mut best_tri = vec![NONE; num_comp];
+    let area = crate::par::maybe_par_map(comp.len(), 10_000, |t| {
+        if comp[t] == NONE {
+            0.0
+        } else {
+            doubled_area(mesh, t)
+        }
+    });
     for (t, &c) in comp.iter().enumerate() {
         if c == NONE {
             continue;
         }
-        let len = doubled_area(mesh, t);
+        let len = area[t];
         if len > best_len[c as usize] {
             best_len[c as usize] = len;
             best_tri[c as usize] = t as u32;
