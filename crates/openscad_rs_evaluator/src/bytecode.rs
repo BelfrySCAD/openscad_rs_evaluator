@@ -168,7 +168,7 @@ pub struct CallSite {
     pub decl: Option<NodeRef>,
     pub arg_names: Vec<Option<SharedString>>,
     pub call: NodeRef,
-    pub builtin: BuiltinFnId,
+    pub builtin: Option<BuiltinFnId>,
     pub declared: Option<&'static [&'static str]>,
     /// Where render_module() looks its module up.
     pub lookup_scope: Option<ScopeId>,
@@ -233,8 +233,8 @@ pub struct AssertSite {
 }
 pub struct StopSite {
     pub node: NodeRef,
-    /// The instruction after its last.
-    pub next: usize,
+    /// The next stop site at the same instruction, or -1.
+    pub next: i32,
 }
 
 #[derive(Default)]
