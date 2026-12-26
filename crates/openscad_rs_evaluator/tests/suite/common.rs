@@ -239,3 +239,25 @@ macro_rules! cast {
         $x.cast::<openscad_rs_parser::$k>().expect(stringify!($k))
     };
 }
+/// The warnings of a whole run.
+pub fn warnings_for(code: &str) -> Vec<String> {
+    let mut all = eval_src(code).messages();
+    all.retain(|m| m.starts_with("WARNING: "));
+    all
+}
+/// The solid or the outline that a body must have.
+pub trait Parts {
+    fn solid(&self) -> &Solid;
+    fn flat(&self) -> &Section;
+}
+impl Parts for ColoredBody {
+    fn solid(&self) -> &Solid {
+        self.body.as_ref().expect("a solid")
+    }
+    fn flat(&self) -> &Section {
+        self.section.as_ref().expect("an outline")
+    }
+}
+pub fn fails(code: &str) -> bool {
+    try_eval_src(code, EvalOptions::default()).1.is_err()
+}
