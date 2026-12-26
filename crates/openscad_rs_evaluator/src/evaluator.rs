@@ -141,7 +141,7 @@ pub struct Evaluator {
     pub(crate) fast_step_depth: Option<usize>,
     pub(crate) fast_interrupt: Option<Arc<AtomicBool>>,
     cancel: Option<Arc<AtomicBool>>,
-    checkpoint: Option<Rc<dyn Fn()>>,
+    checkpoint: Option<Rc<dyn Fn() -> EvalResult<()>>>,
     cancel_ticks: u32,
     pub(crate) last_stmt_by_depth: Vec<(i32, String)>,
     /// (file, line) of the children of the call paused at.
@@ -359,16 +359,7 @@ impl Evaluator {
     }
     pub fn error_in(&mut self, msg: &str, node: &NodeRef, innermost: &str) -> EvalError {
         let pos = &node.position;
-        if let Some(hook) = self.hooks.error_break.clone() {
-            let frames = || self.build_debug_frames(self.last_ctx.as_ref());
-            hook(&ErrorStop {
-                line: pos.line,
-                header: &format!("ERROR: {msg}{}", loc_suffix(Some(pos))),
-                origin: &pos.origin,
-                call_stack: &self.call_stack,
-                frames: &frames,
-            });
-        }
+        self.break_on_error(msg, pos);
         EvalError::new(format_error(msg, Some(pos), &self.call_stack, innermost))
     }
     pub fn emit_echo(&self, pairs: &[NamedValue]) {
@@ -437,18 +428,15 @@ impl Evaluator {
     pub fn set_cancel_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
         self.cancel = flag;
     }
-    /// Called often during a run.
-    pub fn set_checkpoint_hook(&mut self, f: Option<Rc<dyn Fn()>>) {
+    /// Called often during a run. Its error ends the run.
+    pub fn set_checkpoint_hook(&mut self, f: Option<Rc<dyn Fn() -> EvalResult<()>>>) {
         self.checkpoint = f;
     }
     pub fn check_cancel(&self) -> EvalResult<()> {
         if self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(EvalError::new("Render cancelled"));
         }
-        if let Some(f) = &self.checkpoint {
-            f();
-        }
-        Ok(())
+        self.checkpoint.as_ref().map_or(Ok(()), |f| f())
     }
     pub(crate) fn poll_cancel(&mut self) -> EvalResult<()> {
         self.cancel_ticks = self.cancel_ticks.wrapping_add(1);

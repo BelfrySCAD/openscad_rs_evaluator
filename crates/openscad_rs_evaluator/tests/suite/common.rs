@@ -86,6 +86,9 @@ impl Evaluated {
     pub fn messages(&self) -> Vec<String> {
         self.log.borrow().clone()
     }
+    pub fn last_message(&self) -> String {
+        self.log.borrow().last().cloned().unwrap_or_default()
+    }
     pub fn said(&self, needle: &str) -> bool {
         any_contains(&self.log.borrow(), needle)
     }
@@ -155,4 +158,122 @@ pub fn import_failure(call: &str) -> String {
     } else {
         log.into_iter().rfind(|m| m.starts_with("ERROR: ")).unwrap_or("<no ERROR line>".into())
     }
+}
+
+// --- for tests of the language itself ---
+
+/// Everything an evaluator without a script around it says.
+pub struct Said(Log);
+impl Said {
+    pub fn last(&self) -> String {
+        self.0.borrow().last().cloned().unwrap_or_default()
+    }
+    pub fn all(&self) -> Vec<String> {
+        self.0.borrow().clone()
+    }
+}
+pub fn logged_ev() -> (Said, Evaluator) {
+    let (log, echo) = new_log();
+    (Said(log), Evaluator::new(EvalOptions { echo: Some(echo), ..Default::default() }))
+}
+/// The value of the expression `code`.
+pub fn try_ev_expr(code: &str, ev: &mut Evaluator) -> EvalResult<Value> {
+    let ast = parse_src(&format!("x = {code};"));
+    let ctx = EvalContext::make_root(&build_scopes(&ast));
+    ev.eval_expr(&ast[0].as_::<openscad_rs_parser::Assignment>().expr, &ctx)
+}
+pub fn ev_expr(code: &str, ev: &mut Evaluator) -> Value {
+    try_ev_expr(code, ev).unwrap_or_else(|e| panic!("{e}"))
+}
+/// What evaluating `code` says, without the places.
+pub fn expr_warnings(code: &str) -> Vec<String> {
+    let (log, mut ev) = logged_ev();
+    ev_expr(code, &mut ev);
+    log.all().iter().map(|m| m.split(" in file ").next().unwrap().into()).collect()
+}
+pub fn as_num(v: impl std::borrow::Borrow<Value>) -> f64 {
+    v.borrow().as_num().unwrap()
+}
+pub fn as_bool(v: impl std::borrow::Borrow<Value>) -> bool {
+    v.borrow().as_bool().unwrap()
+}
+pub fn as_str(v: impl std::borrow::Borrow<Value>) -> String {
+    v.borrow().as_str().unwrap().to_string()
+}
+pub fn as_list(v: impl std::borrow::Borrow<Value>) -> Vec<Value> {
+    v.borrow().as_list().unwrap().to_vec()
+}
+/// Resolves the tree without generating it.
+pub fn try_run_script(code: &str, options: EvalOptions) -> (Evaluated, EvalResult<()>) {
+    let mut e = prepare(code, options);
+    let r = e.ev.resolve_tree(&e.ast, &e.ctx).map(|tree| e.tree = tree);
+    (e, r)
+}
+pub fn run_script(code: &str) -> Evaluated {
+    let (e, r) = try_run_script(code, EvalOptions::default());
+    r.unwrap_or_else(|e| panic!("{e}"));
+    e
+}
+pub fn eval_failure(code: &str) -> EvalError {
+    try_run_script(code, EvalOptions::default()).1.expect_err("no error")
+}
+pub fn run_capturing_echo(code: &str) -> String {
+    run_script(code).messages().join("\n")
+}
+pub fn var_value(r: &Evaluated, name: &str) -> Value {
+    r.ctx.let_.find(name).unwrap_or_else(|| panic!("{name} is not set"))
+}
+pub fn is_undef(v: impl std::borrow::Borrow<Value>) -> bool {
+    v.borrow().is_undef()
+}
+pub fn is_nan(x: f64) -> bool {
+    x.is_nan()
+}
+pub fn is_inf(x: f64) -> bool {
+    x.is_infinite()
+}
+/// The node `$x` as a `$k`; it must be one.
+#[allow(unused_macros)]
+macro_rules! cast {
+    ($k:ident, $x:expr) => {
+        $x.cast::<openscad_rs_parser::$k>().expect(stringify!($k))
+    };
+}
+/// The warnings of a whole run.
+pub fn warnings_for(code: &str) -> Vec<String> {
+    let mut all = eval_src(code).messages();
+    all.retain(|m| m.starts_with("WARNING: "));
+    all
+}
+/// The solid or the outline that a body must have.
+pub trait Parts {
+    fn solid(&self) -> &Solid;
+    fn flat(&self) -> &Section;
+}
+impl Parts for ColoredBody {
+    fn solid(&self) -> &Solid {
+        self.body.as_ref().expect("a solid")
+    }
+    fn flat(&self) -> &Section {
+        self.section.as_ref().expect("an outline")
+    }
+}
+pub fn fails(code: &str) -> bool {
+    try_eval_src(code, EvalOptions::default()).1.is_err()
+}
+/// Every place a debugger may stop at in `code`, by the count of what `pick` takes.
+pub fn count_stops(code: &str, pick: fn(&openscad_rs_evaluator::debug_hooks::DebugStop) -> bool) -> i32 {
+    let n = Rc::new(Cell::new(0));
+    let count = n.clone();
+    let mut options = EvalOptions::default();
+    options.hooks.debug = Some(Rc::new(move |stop| {
+        count.set(count.get() + pick(stop) as i32);
+        Default::default()
+    }));
+    let mut e = prepare(code, options);
+    e.ev.evaluate(&e.ast, &e.ctx, &Default::default(), true).unwrap();
+    n.get()
+}
+pub fn new_flag() -> Arc<std::sync::atomic::AtomicBool> {
+    Arc::default()
 }
