@@ -33,7 +33,7 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
       - name: Test
         if: steps.gate.outputs.skip != 'true'
-        run: cargo test --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
+        run: cargo test --no-fail-fast --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
 
   wasm:
     runs-on: ubuntu-latest
