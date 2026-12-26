@@ -1,3 +1,641 @@
+//! alpha_wrap(alpha, offset): shrink-wraps the children, or a cloud of points, in a closed skin.
+//!
+//! The skin follows every hollow that a ball of radius `alpha` can enter, bridges what it cannot, and
+//! lies `offset` outside the input. After Portaneri, Rouxel-Labbe, Hemmer, Cohen-Steiner and Alliez,
+//! "Alpha Wrapping with an Offset" (SIGGRAPH 2022): the cells of a Delaunay triangulation round the
+//! input are carved away from outside, through every face that the ball can pass, widest first. A cell
+//! that touches the input is not carved but split by a new point on the offset surface.
+
+use super::eval_block;
 use super::prelude::*;
-pub fn resolve_alpha_wrap(_: &mut Evaluator, _: &Call, _: &EvalContext) -> EvalResult<CsgParams> { todo!() }
-pub fn generate_alpha_wrap(_: &mut Evaluator, _: &CsgParams, _: &[CsgRef], _: &NodeRef) -> EvalResult<Vec<ColoredBody>> { todo!() }
+use crate::heap::Heap;
+use robust::Coord3D;
+use std::cell::Cell;
+use std::collections::HashMap;
+
+/// Of the size of the input.
+const DEFAULT_ALPHA: f64 = 1.0 / 20.0;
+/// Of alpha: small, so that sharp features stay.
+const DEFAULT_OFFSET: f64 = 1.0 / 30.0;
+/// For a cloud, alpha is at least this many times its usual spacing, or the ball falls through.
+const CLOUD_ALPHA: f64 = 1.5;
+/// More would run out of memory long before the end.
+const MAX_POINTS: usize = 5_000_000;
+/// Of the offset: how far apart faces may lie and still be merged at the end.
+const MERGE: f64 = 1.0 / 100.0;
+
+type Tri = [Vec3; 3];
+
+fn vec3(v: f64) -> Vec3 {
+    Vec3::new(v, v, v)
+}
+fn coord(p: Vec3) -> Coord3D<f64> {
+    Coord3D { x: p.x, y: p.y, z: p.z }
+}
+fn orient(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
+    robust::orient3d(coord(a), coord(b), coord(c), coord(d))
+}
+
+/// After Ericson, Real-Time Collision Detection, 5.1.5.
+fn closest_on_tri(p: Vec3, &[a, b, c]: &Tri) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let den = 1.0 / (va + vb + vc);
+    a + ab * (vb * den) + ac * (vc * den)
+}
+
+/// Whether a tetrahedron and a triangle overlap: no direction holds them apart.
+fn tet_overlaps_tri(q: &[Vec3; 4], t: &Tri) -> bool {
+    let apart = |axis: Vec3| {
+        let span = |pts: &[Vec3]| {
+            pts.iter().map(|p| dot(axis, *p)).fold((1e300f64, -1e300f64), |(lo, hi), d| (lo.min(d), hi.max(d)))
+        };
+        let ((a0, a1), (b0, b1)) = (span(q), span(t));
+        dot(axis, axis) >= 1e-30 && (a1 < b0 || b1 < a0)
+    };
+    let faces = [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]];
+    let edges = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
+    let sides = [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
+    !(faces.iter().any(|f| apart(cross(q[f[1]] - q[f[0]], q[f[2]] - q[f[0]])))
+        || apart(cross(t[1] - t[0], t[2] - t[0]))
+        || edges.iter().any(|e| sides.iter().any(|d| apart(cross(q[e[1]] - q[e[0]], *d)))))
+}
+
+enum Kids {
+    Tris(std::ops::Range<usize>),
+    Nodes(usize, usize),
+}
+struct BoxNode {
+    lo: Vec3,
+    hi: Vec3,
+    kids: Kids,
+}
+impl BoxNode {
+    fn dist2(&self, p: Vec3) -> f64 {
+        (0..3).fold(0.0, |d, k| {
+            let e = (self.lo[k] - p[k]).max(0.0).max(p[k] - self.hi[k]);
+            d + e * e
+        })
+    }
+}
+/// The input as a tree of boxes, to ask how far away it is.
+struct Oracle {
+    tris: Vec<Tri>,
+    nodes: Vec<BoxNode>,
+}
+impl Oracle {
+    fn new(tris: Vec<Tri>) -> Oracle {
+        let count = tris.len();
+        let mut o = Oracle { tris, nodes: vec![] };
+        o.build(0..count);
+        o
+    }
+    fn build(&mut self, range: std::ops::Range<usize>) -> usize {
+        let (mut lo, mut hi) = (vec3(1e300), vec3(-1e300));
+        for p in self.tris[range.clone()].iter().flatten() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let id = self.nodes.len();
+        self.nodes.push(BoxNode { lo, hi, kids: Kids::Tris(range.clone()) });
+        if range.len() > 4 {
+            let size = hi - lo;
+            let axis = (1..3).fold(0, |best, k| if size[k] > size[best] { k } else { best });
+            let half = range.len() / 2;
+            let at = |t: &Tri| t[0][axis] + t[1][axis] + t[2][axis];
+            self.tris[range.clone()].select_nth_unstable_by(half, |a, b| at(a).total_cmp(&at(b)));
+            let mid = range.start + half;
+            let (left, right) = (self.build(range.start..mid), self.build(mid..range.end));
+            self.nodes[id].kids = Kids::Nodes(left, right);
+        }
+        id
+    }
+    /// Goes through the boxes that `enter` lets through. The triangles in them go to `see`, until it
+    /// says that it is enough.
+    fn visit(&self, enter: impl Fn(&BoxNode) -> bool, mut see: impl FnMut(&Tri) -> bool) {
+        let mut stack = vec![0];
+        while let Some(n) = stack.pop() {
+            let node: &BoxNode = &self.nodes[n];
+            if !enter(node) {
+                continue;
+            }
+            match &node.kids {
+                Kids::Nodes(left, right) => stack.extend([*left, *right]),
+                Kids::Tris(range) => {
+                    if self.tris[range.clone()].iter().any(&mut see) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    /// The nearest point of the input and its squared distance, without those whose distance is to be
+    /// skipped.
+    fn nearest(&self, p: Vec3, skip: impl Fn(f64) -> bool) -> (Vec3, f64) {
+        let best = Cell::new((vec3(0.0), 1e300));
+        let see = |t: &Tri| {
+            let c = closest_on_tri(p, t);
+            let d = dot(c - p, c - p);
+            if d < best.get().1 && !skip(d) {
+                best.set((c, d));
+            }
+            false
+        };
+        self.visit(|n| n.dist2(p) < best.get().1, see);
+        best.get()
+    }
+    fn closest(&self, p: Vec3) -> Vec3 {
+        self.nearest(p, |_| false).0
+    }
+    fn dist(&self, p: Vec3) -> f64 {
+        length(self.closest(p) - p)
+    }
+    /// How far the nearest input point is that is not at `p` itself.
+    fn nearest_other(&self, p: Vec3) -> f64 {
+        self.nearest(p, |d| d <= 0.0).1.sqrt()
+    }
+    fn overlaps_tet(&self, q: &[Vec3; 4]) -> bool {
+        let (mut lo, mut hi) = (q[0], q[0]);
+        for p in q {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let mut found = false;
+        let near = |n: &BoxNode| (0..3).all(|k| n.hi[k] >= lo[k] && hi[k] >= n.lo[k]);
+        self.visit(near, |t| {
+            found = tet_overlaps_tri(q, t);
+            found
+        });
+        found
+    }
+}
+
+/// A tetrahedron of the triangulation. The first four points stand for infinity.
+struct Tet {
+    v: [usize; 4],
+    /// The neighbour across the face opposite to each corner.
+    n: [Option<usize>; 4],
+    alive: bool,
+    outside: bool,
+    infinite: bool,
+    /// Another one each time the place is used again.
+    generation: u32,
+    centre: Vec3,
+    /// Squared radius of the sphere through the corners.
+    r2: f64,
+}
+impl Tet {
+    fn new(v: [usize; 4], pts: &[Vec3], generation: u32) -> Tet {
+        let a = pts[v[0]];
+        let [b, d, e] = [1, 2, 3].map(|i| pts[v[i]] - a);
+        let den = 2.0 * dot(b, cross(d, e));
+        let o = (cross(d, e) * dot(b, b) + cross(e, b) * dot(d, d) + cross(b, d) * dot(e, e)) * (1.0 / den);
+        let infinite = v.iter().any(|v| *v < 4);
+        Tet { v, n: [None; 4], alive: true, outside: false, infinite, generation, centre: a + o, r2: dot(o, o) }
+    }
+}
+/// A face between an outside cell and an inside one that the ball can pass.
+struct Gate {
+    width: f64,
+    cell: usize,
+    face: usize,
+    generation: u32,
+}
+struct Wrapper<'a> {
+    oracle: &'a Oracle,
+    alpha2: f64,
+    offset: f64,
+    pts: Vec<Vec3>,
+    cells: Vec<Tet>,
+    free: Vec<usize>,
+    gates: Heap<Gate>,
+    /// Where the last point went in.
+    hint: usize,
+    /// For each cell, the last point whose cavity it was in.
+    in_cavity: Vec<usize>,
+}
+impl Wrapper<'_> {
+    fn new_cell(&mut self, v: [usize; 4]) -> usize {
+        let Some(id) = self.free.pop() else {
+            self.cells.push(Tet::new(v, &self.pts, 1));
+            return self.cells.len() - 1;
+        };
+        self.cells[id] = Tet::new(v, &self.pts, self.cells[id].generation + 1);
+        id
+    }
+    /// The cell that `p` is in: walks towards it.
+    fn locate(&self, p: Vec3) -> usize {
+        let mut t = self.hint;
+        while !self.cells[t].alive {
+            t += 1;
+        }
+        for _ in 0..self.cells.len() + 16 {
+            let c = &self.cells[t];
+            let next = (0..4).find_map(|f| {
+                let mut q = c.v.map(|v| self.pts[v]);
+                q[f] = p;
+                c.n[f].filter(|_| orient(q[0], q[1], q[2], q[3]) < 0.0)
+            });
+            match next {
+                Some(n) => t = n,
+                None => break,
+            }
+        }
+        t
+    }
+    /// Adds a point (Bowyer-Watson): the cells whose sphere it is in make way. Returns the new ones.
+    fn insert(&mut self, p: Vec3) -> Vec<usize> {
+        let first = self.locate(p);
+        let point = self.pts.len();
+        self.pts.push(p);
+        self.in_cavity.resize(self.cells.len(), 0);
+        self.in_cavity[first] = point;
+        let mut cavity = vec![first];
+        let mut k = 0;
+        while k < cavity.len() {
+            for nb in self.cells[cavity[k]].n.into_iter().flatten() {
+                if self.in_cavity[nb] == point {
+                    continue;
+                }
+                let [a, b, c, d] = self.cells[nb].v.map(|v| coord(self.pts[v]));
+                if robust::insphere(a, b, c, d, coord(p)) > 0.0 {
+                    self.in_cavity[nb] = point;
+                    cavity.push(nb);
+                }
+            }
+            k += 1;
+        }
+        struct Rim {
+            cell: usize,
+            face: usize,
+            outer: Option<usize>,
+            v: [usize; 4],
+        }
+        let mut rim = vec![];
+        for &cell in &cavity {
+            for face in 0..4 {
+                let outer = self.cells[cell].n[face];
+                if outer.is_some_and(|nb| self.in_cavity[nb] == point) {
+                    continue;
+                }
+                let mut v = self.cells[cell].v;
+                v[face] = point;
+                rim.push(Rim { cell, face, outer, v });
+            }
+        }
+        for &c in &cavity {
+            self.cells[c].alive = false;
+            self.free.push(c);
+        }
+        let mut made = vec![];
+        // The faces still without a neighbour, by the edge they share with it.
+        let mut open: HashMap<[usize; 2], (usize, usize)> = HashMap::new();
+        for r in rim {
+            let id = self.new_cell(r.v);
+            made.push(id);
+            self.cells[id].n[r.face] = r.outer;
+            if let Some(outer) = r.outer {
+                let o = &mut self.cells[outer];
+                if let Some(f) = (0..4).find(|&f| o.n[f] == Some(r.cell) && !r.v.contains(&o.v[f])) {
+                    o.n[f] = Some(id);
+                }
+            }
+            for f in (0..4).filter(|f| *f != r.face) {
+                let mut edge = [0; 2];
+                (0..4).filter(|i| *i != f && *i != r.face).zip(&mut edge).for_each(|(i, e)| *e = r.v[i]);
+                edge.sort_unstable();
+                match open.remove(&edge) {
+                    None => {
+                        open.insert(edge, (id, f));
+                    }
+                    Some((other, g)) => {
+                        self.cells[id].n[f] = Some(other);
+                        self.cells[other].n[g] = Some(id);
+                    }
+                }
+            }
+        }
+        self.hint = *made.first().unwrap_or(&self.hint);
+        made
+    }
+
+    /// Squared radius of the smallest sphere through a face with no point in it.
+    fn min_empty_r2(&self, cell: &Tet, f: usize) -> f64 {
+        let mut corners = (0..4).filter(|i| *i != f).map(|i| self.pts[cell.v[i]]);
+        let a = corners.next().unwrap();
+        let (b, d) = (corners.next().unwrap() - a, corners.next().unwrap() - a);
+        let normal = cross(b, d);
+        let o = (cross(normal, b) * dot(d, d) + cross(d, normal) * dot(b, b)) * (1.0 / (2.0 * dot(normal, normal)));
+        let (centre, r2) = (a + o, dot(o, o));
+        let Some(nb) = cell.n[f].map(|n| &self.cells[n]) else { return r2 };
+        let along = nb.centre - cell.centre;
+        let s = dot(centre - cell.centre, along) / dot(along, along).max(1e-300);
+        if (0.0..=1.0).contains(&s) {
+            r2
+        } else if s < 0.0 {
+            cell.r2
+        } else {
+            nb.r2
+        }
+    }
+    fn push_gates_of(&mut self, id: usize) {
+        let cell = &self.cells[id];
+        if !cell.outside {
+            return;
+        }
+        for face in 0..4 {
+            let inside = |n: usize| !self.cells[n].outside && !self.cells[n].infinite;
+            if !cell.n[face].is_some_and(inside) {
+                continue;
+            }
+            let width = self.min_empty_r2(cell, face);
+            if width > self.alpha2 {
+                self.gates.push(Gate { width, cell: id, face, generation: cell.generation });
+            }
+        }
+    }
+
+    /// Where the way from `a` to `b` first comes as near as the offset. No step of the distance that
+    /// is left can go past it.
+    fn first_offset_hit(&self, a: Vec3, b: Vec3) -> Option<Vec3> {
+        let way = length(b - a);
+        if way <= 0.0 {
+            return None;
+        }
+        let d = (b - a) * (1.0 / way);
+        let eps = self.offset * 1e-6;
+        let mut s = 0.0;
+        for _ in 0..100_000 {
+            if s > way || s.is_nan() {
+                break;
+            }
+            let p = a + d * s;
+            let gap = self.oracle.dist(p) - self.offset;
+            if gap <= eps {
+                return (s != 0.0).then_some(p);
+            }
+            s += gap.max(eps);
+        }
+        None
+    }
+    /// The point that splits a cell that is not to be carved.
+    fn split_point(&self, from: &Tet, into: &Tet) -> Option<Vec3> {
+        if self.oracle.dist(into.centre) < self.offset {
+            if let Some(p) = self.first_offset_hit(from.centre, into.centre) {
+                return Some(p);
+            }
+        }
+        if !self.oracle.overlaps_tet(&into.v.map(|v| self.pts[v])) {
+            return None;
+        }
+        let c = self.oracle.closest(into.centre);
+        let away = into.centre - c;
+        let l = length(away);
+        (l >= 1e-12 || l.is_nan()).then(|| c + away * (self.offset / l))
+    }
+
+    /// False when it had to stop, unfinished.
+    fn run(&mut self, lo: Vec3, hi: Vec3, ev: &Evaluator) -> EvalResult<bool> {
+        let mid = (lo + hi) * 0.5;
+        let far = length(hi - lo) * 1000.0;
+        let corners = [(far, far, far), (-far, -far, far), (-far, far, -far), (far, -far, -far)];
+        self.pts = corners.iter().map(|&(x, y, z)| mid + Vec3::new(x, y, z)).collect();
+        let positive = orient(self.pts[0], self.pts[1], self.pts[2], self.pts[3]) >= 0.0;
+        self.new_cell(if positive { [0, 1, 2, 3] } else { [0, 1, 3, 2] });
+
+        // The corners of the box, each moved a hair so that no sphere goes through more than four.
+        let mut seed: u32 = 12345;
+        let mut jitter = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            f64::from((seed >> 8) % 1000) * 1e-9
+        };
+        let size = length(hi - lo);
+        for i in 0..8 {
+            let p = [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
+            let moved = Vec3::new(jitter(), jitter(), jitter());
+            self.insert(Vec3::new(p[0], p[1], p[2]) + moved * size);
+        }
+        self.cells.iter_mut().filter(|c| c.alive).for_each(|c| c.outside = c.infinite);
+        for c in 0..self.cells.len() {
+            if self.cells[c].alive {
+                self.push_gates_of(c);
+            }
+        }
+
+        let (mut seen, mut added) = (0usize, 0);
+        while let Some(g) = self.gates.pop() {
+            seen += 1;
+            if seen & 0xFF == 0 {
+                ev.check_cancel()?;
+            }
+            let from = &self.cells[g.cell];
+            if !from.alive || from.generation != g.generation || !from.outside {
+                continue;
+            }
+            let Some(into) = from.n[g.face].filter(|n| !self.cells[*n].outside && !self.cells[*n].infinite) else {
+                continue;
+            };
+            let Some(p) = self.split_point(from, &self.cells[into]) else {
+                self.cells[into].outside = true;
+                self.push_gates_of(into);
+                continue;
+            };
+            added += 1;
+            if added > MAX_POINTS {
+                return Ok(false);
+            }
+            let made = self.insert(p);
+            for &c in &made {
+                self.cells[c].outside = self.cells[c].infinite;
+            }
+            for &c in &made {
+                self.push_gates_of(c);
+                for nb in self.cells[c].n.into_iter().flatten() {
+                    self.push_gates_of(nb);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The faces between inside and outside.
+    fn skin(&self) -> MeshGL64 {
+        let mut mesh = MeshGL64 { num_prop: 3, ..Default::default() };
+        let mut index: HashMap<usize, u64> = HashMap::new();
+        for c in self.cells.iter().filter(|c| c.alive && !c.outside) {
+            for f in (0..4).filter(|f| c.n[*f].is_none_or(|nb| self.cells[nb].outside)) {
+                let mut r = [0; 3];
+                (0..4).filter(|i| *i != f).zip(&mut r).for_each(|(i, r)| *r = c.v[i]);
+                if orient(self.pts[r[0]], self.pts[r[1]], self.pts[r[2]], self.pts[c.v[f]]) < 0.0 {
+                    r.swap(1, 2);
+                }
+                for v in r {
+                    let next = index.len() as u64;
+                    let id = *index.entry(v).or_insert_with(|| {
+                        mesh.vert_properties.extend([0, 1, 2].map(|k| self.pts[v][k]));
+                        next
+                    });
+                    mesh.tri_verts.push(id);
+                }
+            }
+        }
+        mesh
+    }
+}
+
+/// The points of a cloud, if it is one.
+fn read_points(v: &Value) -> Option<Vec<Vec3>> {
+    let point = |v: &Value| {
+        let [x, y, z] = v.as_list()?.as_slice() else { return None };
+        let number = |v: &Value| v.as_num().filter(|n| n.is_finite());
+        Some(Vec3::new(number(x)?, number(y)?, number(z)?))
+    };
+    v.as_list()?.iter().map(point).collect()
+}
+fn tris_of(m: &MeshGL) -> impl Iterator<Item = Tri> + '_ {
+    let at = |v: u32| {
+        let p = &m.vert_properties[v as usize * m.num_prop as usize..];
+        Vec3::new(p[0].into(), p[1].into(), p[2].into())
+    };
+    m.tri_verts.chunks_exact(3).map(move |t| [at(t[0]), at(t[1]), at(t[2])])
+}
+
+pub fn resolve_alpha_wrap(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalResult<CsgParams> {
+    let (args, inner) = resolve_call_args(ev, call, ctx)?;
+    let points = args.get(None, "points");
+    if !points.is_undef() && !call.children.is_empty() {
+        return Err(ev.error("alpha_wrap: give points= or children, not both", call.node()));
+    }
+    eval_block(ev, call, &inner)?;
+    Ok(CsgParams::from([("alpha", args.get(0, "alpha")), ("offset", args.get(1, "offset")), ("points", points)]))
+}
+
+/// The default `alpha` for an input of this size.
+fn default_alpha(oracle: &Oracle, cloud: &[Vec3], size: f64) -> f64 {
+    let alpha = DEFAULT_ALPHA * size;
+    let mut gaps: Vec<f64> = cloud.iter().map(|p| oracle.nearest_other(*p)).filter(|r| *r < 1e299).collect();
+    if cloud.len() < 2 || gaps.is_empty() {
+        return alpha;
+    }
+    let half = gaps.len() / 2;
+    let (_, median, _) = gaps.select_nth_unstable_by(half, f64::total_cmp);
+    alpha.max(CLOUD_ALPHA * *median)
+}
+
+pub fn generate_alpha_wrap(
+    ev: &mut Evaluator,
+    params: &CsgParams,
+    children: &[CsgRef],
+    node: &NodeRef,
+) -> EvalResult<Vec<ColoredBody>> {
+    let pos = Some(&node.position);
+    let bodies = flatten_bodies(children);
+    let points = param(params, "points");
+    let mut cloud = vec![];
+    if !points.is_undef() {
+        let Some(pts) = read_points(points) else {
+            ev.warn("alpha_wrap: points must be a list of [x, y, z] points", pos);
+            return Ok(vec![]);
+        };
+        if pts.is_empty() {
+            return Ok(vec![]);
+        }
+        cloud = pts;
+    }
+    // A point is a triangle with all its corners in one place.
+    let mut tris: Vec<Tri> = cloud.iter().map(|p| [*p; 3]).collect();
+    let mut color = None;
+    let mut flat = false;
+    let mut out = vec![];
+    for b in &bodies {
+        if b.role != BodyRole::Normal || (b.body.is_none() && b.raw_mesh.is_none()) {
+            flat |= b.role == BodyRole::Normal && b.section.is_some();
+            out.push(b.clone());
+            continue;
+        }
+        let before = tris.len();
+        match (&b.raw_mesh, &b.body) {
+            (Some(raw), _) => tris.extend(tris_of(raw)),
+            (None, Some(body)) => tris.extend(tris_of(&body.get_mesh_gl(-1))),
+            (None, None) => {}
+        }
+        if tris.len() > before {
+            color.get_or_insert(b.color);
+        }
+    }
+    if flat {
+        ev.warn("alpha_wrap: 2D children are not wrapped", pos);
+    }
+    if tris.is_empty() {
+        return Ok(out);
+    }
+
+    let oracle = Oracle::new(tris);
+    let (lo, hi) = (oracle.nodes[0].lo, oracle.nodes[0].hi);
+    let mut number = |name: &str, default: f64| match param(params, name) {
+        Value::Undef => Some(default),
+        Value::Num(n) if *n > 0.0 && n.is_finite() => Some(*n),
+        _ => {
+            ev.warn(&format!("alpha_wrap: {name} must be a positive number"), pos);
+            None
+        }
+    };
+    let Some(alpha) = number("alpha", default_alpha(&oracle, &cloud, length(hi - lo))) else { return Ok(bodies) };
+    let Some(offset) = number("offset", DEFAULT_OFFSET * alpha) else { return Ok(bodies) };
+
+    // Room for the skin, and for the ball to pass all round it.
+    let margin = vec3(2.0 * (alpha + offset));
+    let mut wrap = Wrapper {
+        oracle: &oracle,
+        alpha2: alpha * alpha,
+        offset,
+        pts: vec![],
+        cells: vec![],
+        free: vec![],
+        gates: Heap::new(|a, b| a.width < b.width),
+        hint: 0,
+        in_cavity: vec![],
+    };
+    if !wrap.run(lo - margin, hi + margin, ev)? {
+        ev.warn(&format!("alpha_wrap: stopped after {MAX_POINTS} points; alpha is too small for this model"), pos);
+        return Ok(bodies);
+    }
+    let mut body = Solid::from_mesh64(&wrap.skin());
+    if body.status() != MeshError::NoError {
+        ev.warn("alpha_wrap: the skin is not manifold", pos);
+    } else {
+        body = body.simplify(MERGE * offset).into();
+    }
+    let skin = ev.tag_generated(body, node, &Value::Undef);
+    out.insert(0, ColoredBody { color: color.flatten(), ..skin });
+    Ok(out)
+}

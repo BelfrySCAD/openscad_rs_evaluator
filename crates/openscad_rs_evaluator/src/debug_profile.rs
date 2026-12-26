@@ -1,15 +1,17 @@
 //! What a debugger sees when a run pauses, and how long calls take.
 
 use crate::call_args::Call;
+use crate::colored_body::ColoredBody;
 use crate::debug_hooks::*;
 use crate::eval_context::EvalContext;
-use crate::eval_error::{EvalError, EvalResult};
+use crate::eval_error::{loc_suffix, CallStackFrame, EvalError, EvalResult};
 use crate::evaluator::Evaluator;
 use crate::profile::*;
 use crate::user_calls::is_geometry_statement;
 use crate::value::Value;
 use crate::vm::VmFrame;
 use openscad_rs_parser::*;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -205,7 +207,7 @@ impl Evaluator {
                 frame.local_scope.insert(k, v);
             }
             frame.local_scope.extend(ctx.dyn_.items().into_iter().filter(|(k, _)| k.starts_with('$')));
-            if let Some(root) = self.root_ctx.as_ref().filter(|_| include_outer && !self.call_stack.is_empty()) {
+            if let Some(root) = self.root_ctx.as_ref().filter(|_| include_outer) {
                 let outer = root.let_.items().into_iter();
                 frame.outer_scope.extend(outer.filter(|(k, _)| !frame.local_scope.contains_key(k)));
             }
@@ -225,13 +227,13 @@ impl Evaluator {
         frame
     }
     /// The running call first, then those further out, then the globals.
-    pub(crate) fn build_debug_frames(&self, ctx: Option<&EvalContext>) -> Vec<DebugFrame> {
-        let top = self.call_stack.len().checked_sub(1);
-        let current = self.build_debug_frame(ctx, top, true);
+    fn build_debug_frames(&self, calls: &[CallStackFrame], ctx: Option<&EvalContext>) -> Vec<DebugFrame> {
+        let top = calls.len().checked_sub(1);
+        let current = self.build_debug_frame(ctx, top, top.is_some());
         let globals = current.outer_scope.clone();
         let mut frames = vec![current];
         for i in (0..top.unwrap_or(0)).rev() {
-            frames.push(self.build_debug_frame(self.call_stack[i].body_ctx.as_ref(), Some(i), false));
+            frames.push(self.build_debug_frame(calls[i].body_ctx.as_ref(), Some(i), false));
         }
         if top.is_some() {
             frames.push(DebugFrame { locals: globals.clone(), local_scope: globals, ..Default::default() });
@@ -254,6 +256,37 @@ impl Evaluator {
             }
         }
         false
+    }
+
+    /// Lets a hook read the call stack and use the evaluator at the same time.
+    fn paused<R>(&mut self, f: impl FnOnce(&RefCell<&mut Evaluator>, &[CallStackFrame]) -> R) -> R {
+        let calls = std::mem::take(&mut self.call_stack);
+        let r = f(&RefCell::new(self), &calls);
+        self.call_stack = calls;
+        r
+    }
+    fn generate_partial_at(&mut self, calls: &[CallStackFrame]) -> EvalResult<Vec<ColoredBody>> {
+        self.call_stack = calls.to_vec();
+        let r = self.generate_partial_tree();
+        self.call_stack.clear();
+        r
+    }
+    /// Shows the debugger an error that is about to end the run.
+    pub(crate) fn break_on_error(&mut self, msg: &str, pos: &Position) {
+        let Some(hook) = self.hooks.error_break.clone() else { return };
+        self.paused(|ev, calls| {
+            hook(&ErrorStop {
+                line: pos.line,
+                header: &format!("ERROR: {msg}{}", loc_suffix(Some(pos))),
+                origin: &pos.origin,
+                call_stack: calls,
+                frames: &|| {
+                    let ev = ev.borrow();
+                    ev.build_debug_frames(calls, ev.last_ctx.as_ref())
+                },
+                generate_partial: &|| ev.borrow_mut().generate_partial_at(calls),
+            })
+        });
     }
 
     /// Every statement and every pass of a loop comes through here. It may pause for the debugger.
@@ -288,14 +321,22 @@ impl Evaluator {
             }
         }
         self.last_children_positions = child_positions(node, ctx);
-        let action = hook(&DebugStop {
-            line: pos.line,
-            depth,
-            forced,
-            expr_level,
-            origin: &pos.origin,
-            call_stack: &self.call_stack,
-            frames: &|| self.build_debug_frames(Some(ctx)),
+        let children = self.last_children_positions.clone();
+        let action = self.paused(|ev, calls| {
+            hook(&DebugStop {
+                line: pos.line,
+                depth,
+                forced,
+                expr_level,
+                origin: &pos.origin,
+                call_stack: calls,
+                frames: &|| ev.borrow().build_debug_frames(calls, Some(ctx)),
+                children_positions: children.as_deref(),
+                generate_partial: &|| ev.borrow_mut().generate_partial_at(calls),
+                set_fast_continue: &|points, skippable, depth| {
+                    ev.borrow_mut().set_fast_continue(points, skippable, depth)
+                },
+            })
         });
         for (k, v) in action.mods {
             if !self.set_vm_slot(&k, &v) {

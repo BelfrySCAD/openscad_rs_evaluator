@@ -1,13 +1,19 @@
 //! What a debugger attaches to a run.
 
-use crate::eval_error::CallStackFrame;
+use crate::colored_body::ColoredBody;
+use crate::eval_error::{CallStackFrame, EvalResult};
 use crate::value::Value;
 use openscad_rs_parser::SharedString;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 pub type EchoFn = Rc<dyn Fn(&str)>;
 pub type Vars = HashMap<SharedString, Value>;
+
+/// Renders what the run has built so far. That can take long.
+pub type GeneratePartialFn<'a> = &'a dyn Fn() -> EvalResult<Vec<ColoredBody>>;
+/// Lines by file.
+pub type Breakpoints = HashMap<String, BTreeSet<i32>>;
 
 /// The variables one call sees.
 #[derive(Clone, Default, Debug)]
@@ -50,6 +56,11 @@ pub struct DebugStop<'a> {
     pub call_stack: &'a [CallStackFrame],
     /// Builds the frames, innermost last; costly, so only on demand.
     pub frames: &'a dyn Fn() -> Vec<DebugFrame>,
+    /// (file, line) of each child statement that a step into this one can stop at.
+    pub children_positions: Option<&'a [(String, i32)]>,
+    pub generate_partial: GeneratePartialFn<'a>,
+    /// `Evaluator::set_fast_continue`, for use within the hook.
+    pub set_fast_continue: &'a dyn Fn(Option<Breakpoints>, bool, Option<usize>),
 }
 pub struct ErrorStop<'a> {
     pub line: i32,
@@ -57,6 +68,7 @@ pub struct ErrorStop<'a> {
     pub origin: &'a str,
     pub call_stack: &'a [CallStackFrame],
     pub frames: &'a dyn Fn() -> Vec<DebugFrame>,
+    pub generate_partial: GeneratePartialFn<'a>,
 }
 
 #[derive(Clone, Default)]

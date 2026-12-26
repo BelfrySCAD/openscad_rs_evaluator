@@ -239,3 +239,41 @@ macro_rules! cast {
         $x.cast::<openscad_rs_parser::$k>().expect(stringify!($k))
     };
 }
+/// The warnings of a whole run.
+pub fn warnings_for(code: &str) -> Vec<String> {
+    let mut all = eval_src(code).messages();
+    all.retain(|m| m.starts_with("WARNING: "));
+    all
+}
+/// The solid or the outline that a body must have.
+pub trait Parts {
+    fn solid(&self) -> &Solid;
+    fn flat(&self) -> &Section;
+}
+impl Parts for ColoredBody {
+    fn solid(&self) -> &Solid {
+        self.body.as_ref().expect("a solid")
+    }
+    fn flat(&self) -> &Section {
+        self.section.as_ref().expect("an outline")
+    }
+}
+pub fn fails(code: &str) -> bool {
+    try_eval_src(code, EvalOptions::default()).1.is_err()
+}
+/// Every place a debugger may stop at in `code`, by the count of what `pick` takes.
+pub fn count_stops(code: &str, pick: fn(&openscad_rs_evaluator::debug_hooks::DebugStop) -> bool) -> i32 {
+    let n = Rc::new(Cell::new(0));
+    let count = n.clone();
+    let mut options = EvalOptions::default();
+    options.hooks.debug = Some(Rc::new(move |stop| {
+        count.set(count.get() + pick(stop) as i32);
+        Default::default()
+    }));
+    let mut e = prepare(code, options);
+    e.ev.evaluate(&e.ast, &e.ctx, &Default::default(), true).unwrap();
+    n.get()
+}
+pub fn new_flag() -> Arc<std::sync::atomic::AtomicBool> {
+    Arc::default()
+}
