@@ -1,0 +1,1774 @@
+use crate::common::*;
+use openscad_rs_evaluator::bytecode::*;
+use openscad_rs_evaluator::compiler::*;
+
+fn setup(scope: &Scope) -> Setup {
+    Setup { scopes: Some(EvalContext::make_root(scope).scopes), coverage: false }
+}
+
+// Targeted correctness tests for the bytecode compiler/VM
+// (bytecode_compiler.cpp/bytecode_vm.cpp): the hard-part hazards --
+// self-referential/sibling-isolated parameter defaults, sequential let()
+// slot reassignment, closures, tail calls -- and proof that each construct
+// runs compiled.
+
+// Mirrors test_scoping.cpp's own captured-echo pattern: resolveTree() alone
+// is enough to run every statement (echo included) without needing real
+// geometry output. Accumulates every echo() call, newline-joined, so a
+// multi-echo script's full output can be asserted in one go.
+
+// With a debugger attached, compiled code stops at statements only, so
+// any expression-level stop (a ternary's chosen branch, a list element...)
+// is a bug.
+fn expect_runs_compiled(code: &str) {
+    assert_eq!(count_stops(code, |stop| stop.expr_level), 0);
+}
+
+#[test]
+fn BytecodeCompiler__BasicArithmeticAndComparison() {
+    assert_eq!(run_capturing_echo("function add(a, b) = a + b;\necho(add(3, 4));"), "ECHO: 7");
+    assert_eq!(run_capturing_echo("function cmp(a, b) = a < b;\necho(cmp(3, 4));"), "ECHO: true");
+    assert_eq!(run_capturing_echo("function bits(x, y) = x & y;\necho(bits(6, 3));"), "ECHO: 2");
+}
+
+#[test]
+fn BytecodeCompiler__TernaryAndShortCircuitLogicalOps() {
+    assert_eq!(run_capturing_echo("function pick(x) = x > 0 ? \"pos\" : \"neg\";\necho(pick(5));"), "ECHO: \"pos\"");
+    assert_eq!(run_capturing_echo("function pick(x) = x > 0 ? \"pos\" : \"neg\";\necho(pick(-5));"), "ECHO: \"neg\"");
+    // is_undef(x) || (assert(...) ...) idiom -- must not evaluate the RHS
+    // (which would throw) when the LHS is already true.
+    assert_eq!(run_capturing_echo("function safe(x) = is_undef(x) || x > 0;\necho(safe(undef));"), "ECHO: true");
+}
+
+// TernaryAndShortCircuitLogicalOps above only asserts the RESULT, which an
+// eager compiler computes just as correctly -- so it cannot actually fail if
+// someone drops the JumpIfFalse/JumpIfTrue the compiler emits around the
+// right operand / untaken branch. test_expr_eval.cpp's own
+// RightSideNotEvaluatedWhenShortCircuited and OnlyChosenBranchEvaluates
+// cover that at top level. These two do it inside a function body,
+// watching for a marker echo() from the side that must never run.
+#[test]
+fn BytecodeCompiler__ShortCircuitDoesNotEvaluateRightOperandCompiled() {
+    let defs = "function rhs() = echo(\"RHS RAN\") true;\n";
+    // Left operand already decides it -- rhs() must stay unevaluated.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "function f() = true || rhs();\necho(f());")), "ECHO: true");
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "function f() = false && rhs();\necho(f());")), "ECHO: false");
+    // ...and the mirror image: it must still run when the left operand doesn't.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "function f() = false || rhs();\necho(f());")), "ECHO: \"RHS RAN\"\nECHO: true");
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "function f() = true && rhs();\necho(f());")), "ECHO: \"RHS RAN\"\nECHO: true");
+}
+
+#[test]
+fn BytecodeCompiler__TernaryOnlyEvaluatesChosenBranchCompiled() {
+    let defs = "function yes() = echo(\"TRUE-BRANCH\") 1;\nfunction no() = echo(\"FALSE-BRANCH\") 2;\nfunction pick(c) = c ? yes() : no();\n";
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo(pick(true));")), "ECHO: \"TRUE-BRANCH\"\nECHO: 1");
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo(pick(false));")), "ECHO: \"FALSE-BRANCH\"\nECHO: 2");
+}
+
+#[test]
+fn BytecodeCompiler__PlainListLiteralCompiles() {
+    assert_eq!(run_capturing_echo("function mk(x) = [x, x * 2, x * 3];\necho(mk(2));"), "ECHO: [2, 4, 6]");
+    assert_eq!(run_capturing_echo("function mk() = [];\necho(mk());"), "ECHO: []");
+    // Nested plain list literals.
+    assert_eq!(run_capturing_echo("function mk(x) = [[x, 0], [0, x]];\necho(mk(5));"), "ECHO: [[5, 0], [0, 5]]");
+}
+
+#[test]
+fn BytecodeCompiler__ListLiteralWithRealComprehensionClauseStillBailsAndFallsBack() {
+    // `for` inside the vector is a real comprehension clause; it compiles
+    // (it once bailed) and must produce the correct answer.
+    assert_eq!(run_capturing_echo("function mk(n) = [for (i = [0:n]) i * i];\necho(mk(3));"), "ECHO: [0, 1, 4, 9]");
+}
+
+#[test]
+fn BytecodeCompiler__IndexAndMemberAccess() {
+    assert_eq!(run_capturing_echo("function idx(v) = v[1];\necho(idx([10, 20, 30]));"), "ECHO: 20");
+    assert_eq!(run_capturing_echo("function xcomp(v) = v.x;\necho(xcomp([1, 2, 3]));"), "ECHO: 1");
+}
+
+// The self-referential-default hazard the plan's Phase 1 section calls out
+// by name: a parameter's own default expression referencing its own name
+// (or a sibling's) must NOT see that parameter's real slot value -- it must
+// resolve to undef, exactly mirroring applyDefaults()'s existing
+// let_->openChild(isolate=true) sibling isolation. My compiler reproduces
+// this by compiling default expressions with a scope that has zero
+// parameter-name bindings at all (see bytecode_compiler.cpp), not via any
+// runtime special-casing -- these tests are the actual proof it works.
+#[test]
+fn BytecodeCompiler__SelfReferentialParameterDefaultResolvesToUndef() {
+    // Referencing "x" inside its own default falls all the way through to
+    // Scope::lookupVariable finding nothing usable there (a
+    // ParameterDeclaration) -- undef, so the ternary takes the 5. Silent:
+    // is_undef() is a probe and does not warn about the name it asks about,
+    // matching the reference, which is silent for this exact script. It
+    // used to assert a warning the reference did not emit.
+    assert_eq!(run_capturing_echo("function foo(x = is_undef(x) ? 5 : x) = x;\necho(foo());"), "ECHO: 5");
+    // Caller-supplied value: default expression never runs at all, so no
+    // warning either.
+    assert_eq!(run_capturing_echo("function foo(x = is_undef(x) ? 5 : x) = x;\necho(foo(10));"), "ECHO: 10");
+}
+
+#[test]
+fn BytecodeCompiler__SiblingParameterDefaultCannotSeeOtherParametersRealValue() {
+    // `b`'s default references `a` -- under applyDefaults' existing
+    // isolation this is undef, not whatever `a` was actually bound to
+    // (`undef + 1` -> undef, matching AdditionOp's non-numeric fallback).
+    assert_eq!(run_capturing_echo("function foo(a, b = a + 1) = b;\necho(foo(41));"), "WARNING: Ignoring unknown variable \"a\" in file <string>, line 1\nWARNING: undefined operation (undefined + number) in file <string>, line 1\nECHO: undef");
+}
+
+#[test]
+fn BytecodeCompiler__SequentialLetReassignmentSeesPriorValue() {
+    assert_eq!(run_capturing_echo("function bar(h) = let(h = h * 2) h;\necho(bar(3));"), "ECHO: 6");
+    // A name repeated within ONE let() keeps its first binding: OpenSCAD
+    // warns "Ignoring duplicate variable assignment" and echoes 2, not 3.
+    let out = run_capturing_echo("function baz(x) = let(x = x + 1, x = x + 1) x;\necho(baz(1));");
+    assert!(out.contains("WARNING: Ignoring duplicate variable assignment \"x\" = 3"));
+    assert_eq!(out.lines().last().unwrap(), "ECHO: 2");
+}
+
+#[test]
+fn BytecodeCompiler__LetCanOverrideDollarVar() {
+    assert_eq!(run_capturing_echo("function withFn() = let($fn = 10) $fn;\necho(withFn());"), "ECHO: 10");
+}
+
+// `outer`'s body calls another user function (a call once bailed
+// compilation of the whole body) -- must produce the correct value.
+#[test]
+fn BytecodeCompiler__NonCompilableFunctionContainingACallStillFallsBackCorrectly() {
+    assert_eq!(run_capturing_echo("function helper(x) = x + 1;\nfunction outer(y) = helper(y) * 2;\necho(outer(3));"), "ECHO: 8");
+}
+
+#[test]
+fn BytecodeCompiler__DollarPrefixedParameterCompiles() {
+    // $-prefixed parameters used to bail compileFunctionLike outright
+    // (bound through ctx.dyn, never slot-addressed) -- now they compile:
+    // never declared as a local (skipped in the params/declareLocal loop),
+    // so every reference inside the body still reaches Op::LoadDyn via the
+    // Identifier case's own $-check, exactly as an undeclared override
+    // already did.
+    assert_eq!(run_capturing_echo("function withFn($fn = 8) = $fn;\necho(withFn());"), "ECHO: 8");
+    assert_eq!(run_capturing_echo("function withFn($fn = 8) = $fn;\necho(withFn($fn = 20));"), "ECHO: 20");
+    // Positional binding: a $-param still occupies its declared POSITION
+    // among all parameters for a caller's positional arguments, as bindArgs
+    // does.
+    assert_eq!(run_capturing_echo("function withFn($fn, x) = $fn + x;\necho(withFn(10, 1));"), "ECHO: 11");
+    // Declared without a default and not passed: shadows to undef locally
+    // rather than inheriting an ancestor's dyn binding -- mirrors
+    // Evaluator::applyDefaults' explicit "declaring a parameter always
+    // creates a fresh binding" write.
+    assert_eq!(run_capturing_echo("function withFn($fn) = $fn;\necho(let($fn = 99) withFn());"), "ECHO: undef");
+    expect_runs_compiled("function f($fn) = $fn > 0 ? $fn + 1 : $fn - 1;\necho(f(5));");
+}
+
+#[test]
+fn BytecodeCompiler__UndeclaredDollarNamedArgumentReachesDynInsideCompiledFunction() {
+    // `plain` doesn't declare $fn as its own parameter, but a call-site
+    // $fn= override must still reach the compiled body via LOAD_DYN.
+    assert_eq!(run_capturing_echo("function plain(x) = x + $fn;\necho(plain(1, $fn = 41));"), "ECHO: 42");
+}
+
+#[test]
+fn BytecodeCompiler__CallToBuiltinFunctionCompiles() {
+    assert_eq!(run_capturing_echo("function f(x) = is_undef(x) ? -1 : len(x);\necho(f([1, 2, 3]));"), "ECHO: 3");
+    assert_eq!(run_capturing_echo("function f(x) = sin(x);\necho(f(0));"), "ECHO: 0");
+}
+
+#[test]
+fn BytecodeCompiler__CallToOtherUserFunctionCompiles() {
+    // Both `helper` and `outer` are now compilable (Phase 1.5b) -- this is
+    // the same script Phase 1's own fallback test used, but this time
+    // BOTH functions actually compile rather than `outer` bailing.
+    assert_eq!(run_capturing_echo("function helper(x) = x + 1;\nfunction outer(y) = helper(y) * 2;\necho(outer(3));"), "ECHO: 8");
+    // Named + positional arguments at a compiled call site.
+    assert_eq!(run_capturing_echo("function add(a, b) = a + b;\nfunction outer(x) = add(x, b = 10);\necho(outer(5));"), "ECHO: 15");
+}
+
+// Direct recursion through a compiled call site: each call gets its own
+// fresh slot array (an ordinary C++ local, not pooled/shared storage), so
+// nothing aliases between concurrently-active invocations -- this is the
+// empirical proof for that reasoning, not just a plausibility argument.
+#[test]
+fn BytecodeCompiler__DirectRecursionThroughCompiledCallSiteWorks() {
+    assert_eq!(run_capturing_echo("function fact(n) = n <= 1 ? 1 : n * fact(n - 1);\necho(fact(6));"), "ECHO: 720");
+}
+
+#[test]
+fn BytecodeCompiler__MutualRecursionThroughCompiledCallSitesWorks() {
+    assert_eq!(run_capturing_echo("function is_even(n) = n == 0 ? true : is_odd(n - 1);\nfunction is_odd(n) = n == 0 ? false : is_even(n - 1);\necho(is_even(10));"), "ECHO: true");
+}
+
+#[test]
+fn BytecodeCompiler__CallToUnresolvableCalleeStillBailsAndFallsBack() {
+    // `g` is a function-literal *value* held in a variable -- not
+    // statically resolvable to a FunctionDeclaration at compile time, so
+    // `outer` must bail and still produce the correct answer.
+    assert_eq!(run_capturing_echo("g = function(x) x * 2;\nfunction outer(y) = g(y) + 1;\necho(outer(3));"), "ECHO: 7");
+}
+
+// -- Phase 3: real list-comprehension clauses ------------------------------
+// Mirrors tests/test_control_flow.cpp's own ListComprehension suite
+// (top-level assignment scripts there), wrapped in a compiled function's
+// body here to exercise the compiler's own compileListElement/
+// compileListCompBody inside a function.
+
+#[test]
+fn BytecodeCompiler__ForClauseExpandsRange() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = [0:4]) i];\necho(f());"), "ECHO: [0, 1, 2, 3, 4]");
+}
+
+#[test]
+fn BytecodeCompiler__ForIfFiltersElements() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = [0:4]) if (i % 2 == 0) i];\necho(f());"), "ECHO: [0, 2, 4]");
+}
+
+#[test]
+fn BytecodeCompiler__ForIfElseClauseSyntax() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = [0:3]) if (i % 2 == 0) \"even\" else \"odd\"];\necho(f());"), "ECHO: [\"even\", \"odd\", \"even\", \"odd\"]");
+}
+
+#[test]
+fn BytecodeCompiler__EachFlattensNestedLists() {
+    assert_eq!(run_capturing_echo("function f() = [each [1,2], each [3,4]];\necho(f());"), "ECHO: [1, 2, 3, 4]");
+}
+
+#[test]
+fn BytecodeCompiler__ListCompLetPrecedingForBindsIntoLaterClause() {
+    assert_eq!(run_capturing_echo("function f() = [let (a = 1) for (i = [0:2]) i + a];\necho(f());"), "ECHO: [1, 2, 3]");
+}
+
+#[test]
+fn BytecodeCompiler__CStyleForAccumulates() {
+    assert_eq!(run_capturing_echo("function f() = [for (a = 0, i = 0; i < 5; a = a + i, i = i + 1) a];\necho(f());"), "ECHO: [0, 0, 1, 3, 6]");
+}
+
+#[test]
+fn BytecodeCompiler__CStyleForIncrCanIntroduceAndUseANewNameInTheSamePass() {
+    // Real bug found via BOSL2's nurbs.scad hanging in BelfrySCAD (produced
+    // no geometry there, silently, until traced to this): the compiler
+    // assumed every incr assignment's target name was already declared in
+    // the init list, dereferencing a disengaged scope.resolve() optional
+    // (UB) whenever an incr introduced a brand-new name -- e.g. `k` here,
+    // read by the very next incr in the same list. Verified against real
+    // OpenSCAD before fixing the compiler to match.
+    assert_eq!(run_capturing_echo(
+                  "function f() = [for (a = 0, i = 0; i < 5; k = i >= 2, a = k ? a + 10 : a + 1, i = i + 1) a];\necho(f());"), "ECHO: [0, 1, 2, 12, 22]");
+}
+
+#[test]
+fn BytecodeCompiler__CStyleForExceedingMaxIterationsThrows() {
+    assert!(fails("function f() = [for (a = 0; true; a = a + 1) a];\necho(f());"));
+}
+
+#[test]
+fn BytecodeCompiler__EachWrappingAForClauseFlattensIt() {
+    // Exercises AccumMergeEach specifically: the wrapped `for` clause's own
+    // contribution is the thing being individually each-flattened.
+    assert_eq!(run_capturing_echo("function f() = [each for (i = [0:2]) i];\necho(f());"), "ECHO: [0, 1, 2]");
+}
+
+#[test]
+fn BytecodeCompiler__EachWrappingAForClauseOfListsFlattensEveryItemIndividually() {
+    // The specific hazard AccumMergeEach exists for: the inner clause's own
+    // items are THEMSELVES lists ([i,i]) -- each one must be flattened
+    // separately, not treated as one opaque unit.
+    assert_eq!(run_capturing_echo("function f() = [each for (i = [0:2]) [i, i]];\necho(f());"), "ECHO: [0, 0, 1, 1, 2, 2]");
+}
+
+#[test]
+fn BytecodeCompiler__EachWrappingAnIfElseClauseFlattensIt() {
+    assert_eq!(run_capturing_echo("function f() = [each if (false) 5 else 6];\necho(f());"), "ECHO: [6]");
+}
+
+#[test]
+fn BytecodeCompiler__ForClauseWithNestedListLiteralBody() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = [0:1]) [i, i * 2]];\necho(f());"), "ECHO: [[0, 0], [1, 2]]");
+}
+
+#[test]
+fn BytecodeCompiler__CStyleForWithNestedListLiteralBody() {
+    assert_eq!(run_capturing_echo("function f() = [for (a = 0; a < 2; a = a + 1) [a, a]];\necho(f());"), "ECHO: [[0, 0], [1, 1]]");
+}
+
+#[test]
+fn BytecodeCompiler__ForUndefIterableProducesEmptyList() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = undef) i];\necho(f());"), "ECHO: []");
+}
+
+#[test]
+fn BytecodeCompiler__ForOverUndefBodyKeepsUndefAsAnElement() {
+    assert_eq!(run_capturing_echo("function f() = [for (i = [1,2]) undef];\necho(f());"), "ECHO: [undef, undef]");
+}
+
+#[test]
+fn BytecodeCompiler__ZeroStepRangeIterationYieldsNothing() {
+    let out = run_capturing_echo("function f() = [for (i = [1:0:5]) i];\necho(f());");
+    assert!(out.contains("too many elements (4294967295)"));
+    assert_eq!(out.lines().last().unwrap(), "ECHO: []");
+}
+
+#[test]
+fn BytecodeCompiler__MultiAssignmentForClauseIteratesCartesianProduct() {
+    // The genuinely new hazard for this phase: TWO assignments in one
+    // `for(...)` -- nested iteration where the inner dimension must fully
+    // restart on every outer step.
+    assert_eq!(run_capturing_echo("function f() = [for (i = [0:1], j = [0:1]) [i, j]];\necho(f());"), "ECHO: [[0, 0], [0, 1], [1, 0], [1, 1]]");
+}
+
+#[test]
+fn BytecodeCompiler__NonCompilableOuterFunctionCallingCompilableListCompFunctionStillWorks() {
+    // Sanity check that a compiled function containing a real
+    // comprehension clause can still be CALLED from other compiled code
+    // (via Phase 1.5b's CALL_USER_FN), not just invoked directly.
+    assert_eq!(run_capturing_echo("function evens(n) = [for (i = [0:n]) if (i % 2 == 0) i];\nfunction outer(n) = len(evens(n));\necho(outer(6));"), "ECHO: 4");
+}
+
+#[test]
+fn BytecodeCompiler__ListComprehensionCases() {
+    let script = "function f1() = [for (i = [0:4]) if (i % 2 == 0) i];\nfunction f2() = [let (a = 1) for (i = [0:2]) i + a];\nfunction f3() = [for (a = 0, i = 0; i < 5; a = a + i, i = i + 1) a];\nfunction f4() = [each for (i = [0:2]) [i, i]];\nfunction f5() = [for (i = [0:1], j = [0:1]) [i, j]];\necho(f1());\necho(f2());\necho(f3());\necho(f4());\necho(f5());\n";
+    assert_eq!(run_capturing_echo(script), "ECHO: [0, 2, 4]\nECHO: [1, 2, 3]\nECHO: [0, 0, 1, 3, 6]\nECHO: [0, 0, 1, 1, 2, 2]\nECHO: [[0, 0], [0, 1], [1, 0], [1, 1]]");
+}
+
+// -- Phase 2: closures/upvalues --------------------------------------------
+// The natural, most common shape is calling a locally-held function value
+// directly (`g(5)` where `g` is a let/param bound to a FunctionLiteral),
+// which needed its own dynamic-dispatch opcode (CALL_DYNAMIC) alongside
+// LOAD_UPVALUE to be reachable at all; see bytecode_compiler.cpp's
+// PrimaryCall case and bytecode_vm.cpp's CallDynamic handler.
+//
+// Phase 2b (Op::MakeClosure) then made the CONTAINING function compilable
+// even when it creates a closure that escapes (returned, stored, passed on)
+// -- previously ANY FunctionLiteral referencing enclosing state bailed the
+// whole container, unconditionally, since Op::LOAD_UPVALUE then read a
+// still-active call frame's slots and could not survive past it. Op::MakeClosure instead snapshots the exact
+// values a literal needs into a real TrailView<Value> at the moment of
+// creation (see bytecode.hpp's own doc comment), reusing Closure::
+// capturedLet/callCtxFor's existing capture-rooting unchanged. The
+// closure's own body is compiled separately (lookupCompiledLiteralChunk).
+
+#[test]
+fn BytecodeCompiler__NestedClosuresCaptureAsOpenScadDoes() {
+    // Captures two and three levels up, closures made in a loop, a closure
+    // run inside an unrelated function (which must not see the caller's
+    // locals), a recursive chain of closures, a module body, and a
+    // shadowed parameter. Expected output is OpenSCAD 2026.11-RC1's.
+    assert_eq!(run_capturing_echo(
+                  "function f(a) = let(g = function(x) let(h = function(y) a + x + y) h) g;\necho(f(100)(10)(1));\nfunction k(a) = let(b = a * 2, g = function(x) let(h = function(y) [a, b, x, y]) h(3)) g(5);\necho(k(7));\nfunction m(a) = [for (i = [0:2]) function(y) a + i + y];\necho([for (fn = m(10)) fn(100)]);\nfunction pass(fn, a) = fn(1);\nfunction outer(a) = pass(function(x) a + x, 999);\necho(outer(5));\nfunction rec(n, acc) = n == 0 ? acc : rec(n - 1, function(x) acc(x) + n);\necho(rec(4, function(x) x)(0));\nmodule mm(a) { b = a + 1; g = function(x) let(h = function(y) a + b + x + y) h(1); echo(g(10)); }\nmm(100);\nfunction shadow(a) = let(g = function(a) let(h = function(y) a + y) h(1)) g(50);\necho(shadow(7));\n"), "ECHO: 111\nECHO: [7, 14, 5, 3]\nECHO: [110, 111, 112]\nECHO: 6\nECHO: 10\nECHO: 212\nECHO: 51");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureCapturesParameterAndIsCalledDirectly() {
+    assert_eq!(run_capturing_echo("function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));"), "ECHO: 15");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureCapturesLetBindingNotJustParameter() {
+    assert_eq!(run_capturing_echo("function make(x) = let(n = x * 2, g = function(y) y + n) g(1);\necho(make(3));"), "ECHO: 7");
+}
+
+#[test]
+fn BytecodeCompiler__ClosurePassedThroughAnUnrelatedIntermediaryFunctionStillCaptures() {
+    // `apply` is a genuinely SEPARATE, top-level function -- not lexically
+    // nested inside `make` -- and its own call scope is isolated from
+    // make's (an ordinary call boundary, see EvalContext::callCtx's own
+    // isolate=true). Real OpenSCAD gives 105 here (verified against
+    // ~/Desktop/OpenSCAD-dev.app), confirming a genuine closure carries
+    // its captured environment through an arbitrary intermediary, not
+    // just an unbroken chain of lexically-nested calls -- an earlier
+    // version of this test asserted `undef`, describing this evaluator's
+    // own bug as if it were real OpenSCAD's rule. This exact case is why
+    // Evaluator::callCtxFor checks the closure's own capturedLet FIRST,
+    // before any live-call-stack walk: make's own frame can still be
+    // technically live on callStack_ while apply's own ctx is isolated
+    // from it, so continuing ancestry from the CALLER's ctx (apply's)
+    // rather than from the closure's own captured environment would
+    // silently lose `x`.
+    assert_eq!(run_capturing_echo("function apply(f, v) = f(v);\nfunction make(x) = apply(function(y) y + x, 100);\necho(make(5));"), "ECHO: 105");
+}
+
+#[test]
+fn BytecodeCompiler__NestedClosureCapturesBothEnclosingLevels() {
+    // A closure inside a closure -- the innermost literal's own free
+    // variables resolve to TWO different enclosing levels (`x` from the
+    // outermost function, `y` from the middle closure), exercising the
+    // multi-level enclosing chain, not just one hop.
+    assert_eq!(run_capturing_echo("function outer(x) = let(mid = function(y) let(inner = function(z) x + y + z) inner(1)) mid(10);\necho(outer(100));"), "ECHO: 111");
+}
+
+#[test]
+fn BytecodeCompiler__RecursiveClosureCapturingOuterParameterWorks() {
+    // The closure itself recurses (direct recursion through CALL_DYNAMIC,
+    // not CALL_FN, since the callee is the closure's own dynamically-held
+    // value) while still correctly reading its captured upvalue `step` on
+    // every recursive call.
+    assert_eq!(run_capturing_echo("function make(step) = let(count_to = function(n) n <= 0 ? 0 : step + count_to(n - 1)) count_to(4);\necho(make(10));"), "ECHO: 40");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureOverNonActiveEnclosingCallResolvesCorrectly() {
+    // A genuine escaping closure: `outer`'s own call has already
+    // returned by the time `stored(3)` runs (a separate top-level
+    // statement), yet `n` must still resolve to 5 -- real OpenSCAD gives
+    // 8 here (verified against ~/Desktop/OpenSCAD-dev.app). An earlier
+    // version of this test asserted `undef`, describing a since-fixed gap
+    // (no escaping-closure support) as if it were the intended contract.
+    // The fix: Value's FunctionLiteral alternative became a real Closure
+    // (node + capturedLet, a shared_ptr<TrailView<Value>> snapshot of
+    // ctx.let_ at creation time, see value.hpp), which Op::MakeClosure
+    // builds (see bytecode.hpp); the returned closure's body reads its
+    // capturedLet via callCtxFor when invoked.
+    assert_eq!(run_capturing_echo("function outer(n) = function(y) y + n;\nstored = outer(5);\necho(stored(3));"), "ECHO: 8");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureCases() {
+    let script = "function make(x) = let(g = function(y) y + x) g(5);\nfunction apply(f, v) = f(v);\nfunction make2(x) = apply(function(y) y + x, 100);\nfunction make3(step) = let(count_to = function(n) n <= 0 ? 0 : step + count_to(n - 1)) count_to(4);\necho(make(10));\necho(make2(5));\necho(make3(10));\n";
+    assert_eq!(run_capturing_echo(script), "ECHO: 15\nECHO: 105\nECHO: 40");
+}
+
+#[test]
+fn BytecodeCompiler__MakeClosureLetsContainerCompileDespiteNonEscapingClosure() {
+    // `make` creates AND immediately calls `g` -- before Op::MakeClosure
+    // this bailed `make` entirely (any non-empty upvalues did, escaping or
+    // not). Ternaries in both, so an expression-level stop would show if
+    // either did not run compiled.
+    expect_runs_compiled("function make(x) = x > 0 ? let(g = function(y) y > 0 ? y + x : 0) g(5) : 0;\necho(make(10));");
+}
+
+#[test]
+fn BytecodeCompiler__MakeClosureLetsContainerCompileDespiteEscapingClosure() {
+    // `outer` returns a closure that escapes past its own call entirely
+    // (called later, from a separate top-level statement, see
+    // ClosureOverNonActiveEnclosingCallResolvesCorrectly above for the
+    // correctness side of this same shape) -- `outer` itself now compiles
+    // too.
+    expect_runs_compiled("function outer(n) = n > 0 ? function(y) y + n : function(y) y - n;\nstored = outer(5);\necho(stored(3));");
+}
+
+#[test]
+fn BytecodeCompiler__MakeClosureCapturesFreshValuePerInvocation() {
+    // Op::MakeClosure runs fresh every time the instruction is actually
+    // reached (never a compile-time constant) -- a closure built once per
+    // list-comprehension iteration must capture THAT iteration's own `i`,
+    // not all share whatever `i` ended at. `make_adders(3)` returns
+    // [function(y) y+0, function(y) y+1, function(y) y+2]; calling each
+    // with 10 and summing proves each closed over its OWN value.
+    assert_eq!(run_capturing_echo("function make_adders(n) = [for (i = [0:1:n-1]) function(y) y + i];\nfns = make_adders(3);\necho(fns[0](10) + fns[1](10) + fns[2](10));"), "ECHO: 33");
+}
+
+#[test]
+fn BytecodeCompiler__MakeClosureBubblesCaptureThroughAnIntermediateClosureLevel() {
+    // `inner` (nested inside `mid`, nested inside `outer`) references
+    // `outer`'s own `x` DIRECTLY, skipping `mid` entirely -- exercising
+    // bubbleEscapingCaptures' own transitive merge (bytecode_compiler.cpp):
+    // `mid`'s own ClosureSite must bubble this capture up so `outer`'s own
+    // Op::MakeClosure (for `mid`) snapshots `x` too, even though `mid`
+    // itself never reads `x`. Same values/shape as
+    // NestedClosureCapturesBothEnclosingLevels above, but this time
+    // `mid` escapes `outer` (returned, called from a separate statement)
+    // rather than being called back immediately -- so `outer` itself must
+    // now compile, and the correctness depends on the bubbled capture
+    // actually reaching `mid`'s own snapshot correctly.
+    let script = "function outer(x) = let(mid = function(y) let(inner = function(z) x + y + z) inner(1)) mid;\nstored = outer(100);\necho(stored(10));";
+    assert_eq!(run_capturing_echo(script), "ECHO: 111");
+}
+
+#[test]
+fn BytecodeCompiler__MultiLevelCurriedClosureInvocationRunsCompiled() {
+    // fnliterals.scad's f_1arg()-style curry adapter: a closure that
+    // returns ANOTHER closure nested inside it, both with real captures.
+    // This is exactly the two-level-nesting case Op::MakeClosure's own
+    // runtime handler (bytecode_vm.cpp) has to get right when a captures-
+    // having chunk's OWN body is registered too -- the inner literal's own
+    // MakeClosure instruction runs as part of the OUTER closure's later,
+    // separate invocation (not inline within f_1arg's own call, the way a
+    // single-level closure's capture always does), so its own captures
+    // (bubbled up from `f_1arg` at compile time) are no longer local to
+    // whatever frame happens to be running -- they resolve via `ctx.let_`,
+    // not `slots` directly. A wrong
+    // result here is exactly what a missed/misdirected capture read would
+    // produce.
+    assert_eq!(run_capturing_echo("function f_1arg(target_func) = function(a) a==undef? function(x) target_func(x) : function() target_func(a);\nfunction double(x) = x * 2;\nadder = f_1arg(function(x) double(x));\necho(adder(21)());\necho(adder(undef)(10));"), "ECHO: 42\nECHO: 20");
+}
+
+#[test]
+fn BytecodeCompiler__SelfReferentialRecursiveClosureNowResolvesAsUpvalueAndRunsCompiled() {
+    // reduce()'s own idiom: `a` calls itself by name. A direct
+    // `let(a = function(...) ... a(...) ...)` RHS gets `a`'s own slot
+    // pre-declared BEFORE compiling that RHS (bytecode_compiler.cpp's
+    // LetOp case), letrec-style -- so this self-reference now resolves as
+    // a genuine upvalue (Op::LoadUpvalue) instead of falling through to
+    // Op::LoadFree, and `a`'s own body is eligible for registration
+    // (containsLoadFree no longer sees any unresolved reference in it).
+    // Op::MakeClosure's own runtime handler defers this ONE capture
+    // (the closure being built doesn't exist yet when its own captures
+    // are normally snapshotted) and patches it in immediately after
+    // constructing the real closure -- see its own doc comment,
+    // bytecode_vm.cpp. This is also what fixed a real O(n) -> O(n^2)
+    // regression found while building this feature: every recursive call
+    // used to re-derive a FRESH closure via Evaluator::evalIdentifier's
+    // ctx.scope->lookupVariable() fallback, nesting its own capturedLet
+    // one level deeper than the last -- confirmed via the CLI against a
+    // 32,000-element list (7+ seconds -> 0.05s once `a` genuinely
+    // resolves itself as an upvalue instead).
+    expect_runs_compiled("function reduce(func, list, init=0) = let(l = len(list), a = function (x,i) i<l? a(func(x,list[i]), i+1) : x) a(init,0);\necho(reduce(function(p,q) p+q, [1,2,3,4], 0));");
+    assert_eq!(run_capturing_echo("function reduce(func, list, init=0) = let(l = len(list), a = function (x,i) i<l? a(func(x,list[i]), i+1) : x) a(init,0);\necho(reduce(function(p,q) p+q, [1,2,3,4], 0));"), "ECHO: 10");
+}
+
+#[test]
+fn BytecodeCompiler__PlainLetSelfReferenceStillSeesTheOuterBindingNotItself() {
+    // The letrec pre-declare above is gated on the RHS being a DIRECT
+    // FunctionLiteral specifically because a non-function `let(x = x + 1)`
+    // must keep seeing the OUTER x (real OpenSCAD/letOp shadowing
+    // semantics -- each assignment's RHS sees only what preceded it in the
+    // same let, never itself), not a fresh, not-yet-assigned local
+    // shadowing it. Confirms that ordinary case is untouched by the
+    // FunctionLiteral-only pre-declare.
+    assert_eq!(run_capturing_echo("x = 100;\nfunction f() = let(x = x + 1) x;\necho(f());"), "ECHO: 101");
+}
+
+#[test]
+fn BytecodeCompiler__MutualRecursionBetweenSiblingLetBoundClosuresResolvesCorrectly() {
+    // fnliterals.scad-style isEven()/isOdd(): TWO sibling closures in the
+    // SAME let(), each calling the OTHER by name. `isEven` (compiled
+    // FIRST) references `isOdd`, which doesn't exist at all yet at that
+    // point -- unlike a self-reference, there's nothing to read OR self-
+    // patch into (see Op::PatchClosureCapture's own doc comment,
+    // bytecode.hpp): resolved instead by a real patch instruction emitted
+    // right after `isOdd`'s own StoreLocal, once it actually exists.
+    expect_runs_compiled("function isEvenTest(n) = let(isEven = function(k) k==0 ? true : isOdd(k-1), isOdd = function(k) k==0 ? false : isEven(k-1)) isEven(n);\necho(isEvenTest(6));");
+    assert_eq!(run_capturing_echo("function isEvenTest(n) = let(isEven = function(k) k==0 ? true : isOdd(k-1), isOdd = function(k) k==0 ? false : isEven(k-1)) isEven(n);\necho(isEvenTest(6));\necho(isEvenTest(7));"), "ECHO: true\nECHO: false");
+}
+
+#[test]
+fn BytecodeCompiler__ThreeWaySiblingMutualRecursionResolvesCorrectly() {
+    // The patch mechanism isn't hardcoded to pairs -- a THIRD sibling
+    // (f3, itself forward-referencing f1, the FIRST one compiled) proves
+    // pendingWaiters/Op::PatchClosureCapture generalizes to an arbitrary
+    // cycle length, not just mutual (2-closure) recursion specifically.
+    assert_eq!(run_capturing_echo("function test(n) = let(f1 = function(k) k==0 ? \"f1\" : f2(k-1), f2 = function(k) k==0 ? \"f2\" : f3(k-1), f3 = function(k) k==0 ? \"f3\" : f1(k-1)) f1(n);\necho(test(9));\necho(test(10));\necho(test(11));"), "ECHO: \"f1\"\nECHO: \"f2\"\nECHO: \"f3\"");
+}
+
+#[test]
+fn BytecodeCompiler__TernaryWrappedSelfReferenceResolvesAsUpvalue() {
+    // The letrec pre-declare's own eligibility check isn't limited to a
+    // bare `name = function(...) ...` RHS -- `cond ? function(...) ... :
+    // function(...) ...` (EVERY reachable branch is unambiguously a
+    // closure, see collectLetrecCandidateLiterals' own doc comment,
+    // bytecode_compiler.cpp) also pre-declares, and BOTH branches'
+    // FunctionLiteral nodes are independently found and marked afterward
+    // (a ternary can produce two structurally distinct closures, not just
+    // one). Deep, genuinely TAIL-recursive (`acc` accumulates on the way
+    // down, not after the recursive call returns -- see this file's own
+    // DeepSelfTailRecursionUnderVmDoesNotOverflowTheNativeStack, above, for
+    // why that distinction matters at this depth) to prove it actually
+    // trampolines rather than recursing natively.
+    let script =
+        "function make(n) = let(a = n > 0 ? function(k, acc) k<=0 ? acc : a(k-1, acc+n) : function(k, acc) acc) a(200000, 0);\necho(make(1));";
+    assert_eq!(run_capturing_echo(script), "ECHO: 200000");
+}
+
+#[test]
+fn BytecodeCompiler__TernaryWrappedMutualRecursionResolvesCorrectly() {
+    // Same ternary-wrapped-RHS eligibility as the self-reference case
+    // above, but for TWO siblings that reference each other -- both
+    // Op::PatchClosureCapture's forward-reference deferral and the
+    // ternary's own multi-candidate handling apply simultaneously.
+    let script =
+        "function test(n) = let(isEven = n >= 0 ? function(k) k==0 ? true : isOdd(k-1) : function(k) undef, isOdd = n >= 0 ? function(k) k==0 ? false : isEven(k-1) : function(k) undef) isEven(n);\necho(test(10));\necho(test(7));";
+    assert_eq!(run_capturing_echo(script), "ECHO: true\nECHO: false");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureWithDollarParameterNowCompilesToo() {
+    // A FunctionLiteral with its OWN dollar-prefixed parameter used to fail
+    // compileFunctionLike outright, bailing the WHOLE containing
+    // declaration (see DollarPrefixedParameterCompiles above for the plain-
+    // function case) -- now compileFunctionLike has no $-specific bail left
+    // at all, so this compiles too, container and closure both.
+    let script = "function outer(x) = let(g = function(y, $fn) y + x + $fn) g(5, $fn=2);\necho(outer(10));";
+    assert_eq!(run_capturing_echo(script), "ECHO: 17");
+    expect_runs_compiled("function outer(x) = x > 0 ? let(g = function(y, $fn) y > 0 ? y + x + $fn : 0) g(5, $fn=2) : 0;\necho(outer(10));");
+}
+
+// -- Tail-call optimization, VM path (Phase B) -----------------------------
+//
+// Mirrors tests/test_tail_calls.cpp's own suite. Before Phase B
+// (CallFnTail/CallDynamicTail, runCompiledFunctionTrampoline/
+// runCompiledFunctionFromBoundTrampoline), every compiled call -- tail
+// position or not -- recursed genuinely (runChunk -> evalUserFunctionFromBound
+// -> evalUserFunctionCore -> runCompiledFunctionFromBound -> runChunk),
+// growing the real C++ stack once per OpenSCAD-level call; these are the
+// tests that prove the VM path specifically needed its own fix.
+
+#[test]
+fn BytecodeCompiler__DeepSelfTailRecursionUnderVmDoesNotOverflowTheNativeStack() {
+    let script = "function sum(n, acc=0) = n == 0 ? acc : sum(n - 1, acc + n);\necho(sum(500000));";
+    assert_eq!(run_capturing_echo(script), "ECHO: 1.25e+11");
+}
+
+#[test]
+fn BytecodeCompiler__MutualTailRecursionUnderVmAtDepthDoesNotOverflowTheNativeStack() {
+    let script = "function is_even(n) = n == 0 ? true : is_odd(n - 1);\nfunction is_odd(n) = n == 0 ? false : is_even(n - 1);\necho(is_even(300000));";
+    assert_eq!(run_capturing_echo(script), "ECHO: true");
+}
+
+#[test]
+fn BytecodeCompiler__MixedCompiledInterpretedTailChainStaysCorrect() {
+    // `relay` tail-calls `uses_echo`, which contains an echo() expression
+    // (once uncompilable, so this hop crossed into the interpreter); must
+    // produce the correct value. `uses_echo` then tail-calls BACK into
+    // `relay` for good measure.
+    let script = "function uses_echo(n) = echo(\"hop\") n == 0 ? 99 : relay(n - 1);\nfunction relay(n) = n == 0 ? -1 : uses_echo(n - 1);\necho(relay(4));";
+    // relay(4) -> uses_echo(3) [echo] -> relay(2) -> uses_echo(1) [echo] ->
+    // relay(0) -> -1 (two hops through uses_echo).
+    assert_eq!(run_capturing_echo(script), "ECHO: \"hop\"\nECHO: \"hop\"\nECHO: -1");
+}
+
+#[test]
+fn BytecodeCompiler__ClosureNestedTailCallUnderVmFallsBackAndStillResolves() {
+    // `g` (a closure over `make`'s own `x`) is called in tail position from
+    // `make`'s own body via CallDynamicTail, which either hops into `g`'s
+    // compiled chunk (lookupCompiledLiteralChunk) or, when the frame is not
+    // bracketed, pushes a bracketed call frame for it. Either way `x` must
+    // resolve. See also test_tail_calls.cpp's
+    // ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves.
+    let script = "function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));";
+    assert_eq!(run_capturing_echo(script), "ECHO: 15");
+}
+
+#[test]
+fn BytecodeCompiler__InfiniteTailRecursionUnderVmHitsTheIterationCapWithABoundedTrace() {
+    // `loop`'s body (a plain PrimaryCall in tail position, no echo/assert)
+    // compiles cleanly, so this exercises Op::CallFnTail's own runtime
+    // isolation/chunk check and runCompiledFunctionTrampoline's loop
+    // directly.
+    let mut ev = Evaluator::default();
+    let ast = parse_src("function loop(n) = loop(n + 1);\nresult = loop(0);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    let e = ev.resolve_tree(&ast, &ctx).err().unwrap();
+    let msg = e.message().to_string();
+    assert!(msg.contains("loop"));
+    assert!(msg.contains("Recursion detected"));
+    // Bounded TRACE despite 1,000,000 tail hops: each hop mutates
+    // callStack_'s current frame in place (never pushes).
+    let count = msg.matches("TRACE:").count();
+    assert!(count <= 2);
+}
+
+#[test]
+fn BytecodeCompiler__DefaultAndFallbackCases() {
+    let script = "function helper(x) = x + 1;\nfunction outer(y) = helper(y) * 2;\nfunction foo(x = is_undef(x) ? 5 : x) = x;\nfunction fact(n) = n <= 1 ? 1 : n * fact(n - 1);\nfunction mk(x) = [x, len([x, x])];\ng = function(x) x * 2;\nfunction dyncall(y) = g(y) + 1;\necho(outer(3));\necho(foo());\necho(foo(10));\necho(fact(6));\necho(mk(9));\necho(dyncall(4));\n";
+    assert_eq!(run_capturing_echo(script), "ECHO: 8\nECHO: 5\nECHO: 10\nECHO: 720\nECHO: [9, 2]\nECHO: 9");
+}
+
+// -- Compiling echo()/assert()/import()/object() ---------------------------
+//
+// These four once bailed compilation of their whole containing
+// function -- see bytecode_compiler.cpp's
+// PrimaryCall/EchoOp/AssertOp cases and bytecode_vm.cpp's Op::Echo/
+// Op::AssertFail handlers and CallFn's isImport/object-name dispatch.
+
+#[test]
+fn BytecodeCompiler__EchoExpressionCompiles() {
+    assert_eq!(run_capturing_echo("function f(x) = echo(\"got\", x) x + 1;\necho(f(5));"), "ECHO: \"got\", 5\nECHO: 6");
+    // Named argument formatting ("name = value") and chained echo(...)
+    // echo(...) body (each inherits `tail` from the enclosing one, no jump
+    // between them -- straight-line fallthrough).
+    assert_eq!(run_capturing_echo("function g(x) = echo(x, label=\"y\") echo(\"again\") x * 2;\necho(g(3));"), "ECHO: 3, label = \"y\"\nECHO: \"again\"\nECHO: 6");
+}
+
+#[test]
+fn BytecodeCompiler__AssertExpressionCompiles() {
+    // Passing condition: falls through to body untouched.
+    assert_eq!(run_capturing_echo("function f(x) = assert(x > 0) x;\necho(f(5));"), "ECHO: 5");
+    // Zero-argument assert() FAILS: OpenSCAD reads the missing condition
+    // as undef and says "Assertion failed".
+    assert!(fails("function h() = assert() 42;\necho(h());"));
+}
+
+#[test]
+fn BytecodeCompiler__AssertExpressionFailureThrowsWithCorrectMessage() {
+    let mut ev = Evaluator::default();
+    let ast = parse_src("function f(x) = assert(x > 0) x;\nresult = f(-1);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    let e = ev.resolve_tree(&ast, &ctx).err().unwrap();
+    // The condition is quoted as the reference spells it, every binary
+    // operator in parentheses (formatExpression).
+    assert!(e.message().contains("Assertion '(x > 0)' failed"));
+}
+
+#[test]
+fn BytecodeCompiler__AssertExpressionFailureWithMessageThrowsWithMessage() {
+    let mut ev = Evaluator::default();
+    let ast = parse_src("function f(x) = assert(x > 0, \"must be positive\") x;\nresult = f(-1);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    let e = ev.resolve_tree(&ast, &ctx).err().unwrap();
+    let msg = e.message().to_string();
+    assert!(msg.contains("Assertion '(x > 0)' failed"));
+    assert!(msg.contains("must be positive"));
+}
+
+#[test]
+fn BytecodeCompiler__AssertMessageArgumentReferencesEarlierLetBinding() {
+    // The message argument is lazily compiled (only reachable on the
+    // condition-false path, behind a JumpIfTrue) -- its own slot
+    // references must still resolve correctly, since CompileScope is a
+    // purely compile-time name/index table, unaffected by which runtime
+    // path actually reaches this code.
+    assert_eq!(run_capturing_echo(
+            "function f(x) = let(lo = 0) assert(x > lo, str(\"must exceed \", lo)) x;\necho(f(5));"), "ECHO: 5");
+    let mut ev = Evaluator::default();
+    let ast = parse_src("function f(x) = let(lo = 0) assert(x > lo, str(\"must exceed \", lo)) x;\nresult = f(-1);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    let e = ev.resolve_tree(&ast, &ctx).err().unwrap();
+    assert!(e.message().contains("must exceed 0"));
+}
+
+#[test]
+fn BytecodeCompiler__ImportCompilesAsTailPositionBody() {
+    // The specific case that crashes without the CallFnTail exclusion fix
+    // (bytecode_compiler.cpp's tail-opcode-selection condition): import()
+    // as a function's ENTIRE body is a tail-position PrimaryCall resolving
+    // to isImport=true, isBuiltin=false -- without `!site.isImport` in that
+    // condition this would emit CallFnTail, whose handler unconditionally
+    // dereferences site.decl (null for an import site).
+    let path = temp_path("data.json");
+    std::fs::write(&path, r#"{"a": 1, "b": 2}"#).unwrap();
+    assert_eq!(run_capturing_echo(&"function f() = import(\"PATHHERE\");\necho(f());".replace("PATHHERE", &path)), "ECHO: { a : 1, b : 2 }");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn BytecodeCompiler__ObjectCompilesWithExactCallSiteInterleavedOrder() {
+    // a=1 (named) -> b spread from an existing object's own entries ->
+    // c=3 (named) -> a=4 (named, overrides the earlier a=1) -- later
+    // writes for the same key must win, in exact call-site order, matching
+    // mergeObjectArgs' own documented semantics.
+    assert_eq!(run_capturing_echo("existing = object(b = 2);\nfunction f() = object(a = 1, existing, c = 3, a = 4);\necho(f());"), "ECHO: { a : 4, b : 2, c : 3 }");
+    // Positional list-of-pairs spread.
+    assert_eq!(run_capturing_echo("function g() = object(a = 1, [[\"b\", 2]], a = 3);\necho(g());"), "ECHO: { a : 3, b : 2 }");
+}
+
+#[test]
+fn BytecodeCompiler__EchoAssertImportObjectCases() {
+    let path = temp_path("combined_data.json");
+    std::fs::write(&path, r#"{"k": 9}"#).unwrap();
+    let script = &"function withEcho(x) = echo(\"trace\", x) x + 1;\nfunction withAssert(x) = assert(x >= 0, \"must be non-negative\") x * 2;\nfunction withImport() = import(\"PATHHERE\");\nexisting = object(m = 1);\nfunction withObject() = object(n = 2, existing, m = 3);\nfunction combined(x) = echo(\"start\") assert(x > 0) let(y = withEcho(x)) withAssert(y) + withObject().n;\necho(combined(5));\necho(withImport());".replace("PATHHERE", &path);
+    assert_eq!(run_capturing_echo(script), "ECHO: \"start\"\nECHO: \"trace\", 5\nECHO: 14\nECHO: { k : 9 }");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn BytecodeCompiler__RangeBasedForListCompDoesNotReMaterializeRangeSizePerIteration() {
+    // Op::IterNext used to bound-check via `il.index < il.values.size()`
+    // every single iteration. IterableValues::size() is O(1) for a
+    // materialized list, but for a RANGE it walks the whole sequence from
+    // scratch (its own doc comment already flagged this as a stale
+    // assumption: "no caller in this codebase actually calls size() on a
+    // range today" -- Op::IterNext was exactly that caller). Recomputing an
+    // O(n) size every one of n iterations is O(n^2) overall -- a
+    // 100,000-element range list comprehension took ~9.5s before the fix
+    // (caught via a BOSL2 corpus sweep, test_math.scadtest's
+    // gaussian_rands()). Fixed by caching the size
+    // once at IterMaterialize time (IterList::total). 200,000 elements
+    // finishes in well under a second now; the old behavior would have
+    // taken tens of seconds, so a generous 5s bound cleanly separates
+    // "fixed" from "regressed" without making this test itself slow.
+    let start = std::time::Instant::now();
+    assert_eq!(run_capturing_echo("function myrange(n) = [for (i=[0:1:n-1]) i];\nr = myrange(200000);\necho(len(r));"), "ECHO: 200000");
+    let elapsed = start.elapsed();
+    assert!(elapsed.as_millis() < 5000);
+}
+
+// -- Debugging runs compiled code -------------------------------------------
+
+#[test]
+fn BytecodeCompiler__DebuggerRunsCompiledCodeWithOrWithoutBreakpoints() {
+    // A debugger once forced the (since removed) interpreter. Compiled code
+    // makes statement-level stops, so it runs compiled either way.
+    expect_runs_compiled("function f(x) = x > 0 ? x + 1 : x - 1;\necho(f(5));");
+}
+
+#[test]
+fn BytecodeCompiler__CStyleForIncrNameCanReadItsOwnPriorValueInTheSameAssignment() {
+    // A C-style for's incr list can introduce a name that reads its OWN
+    // not-yet-assigned-this-iteration value on the right-hand side (its
+    // prior iteration's value) -- e.g. BOSL2's skin.scad: `best_i =
+    // result[0]<bestcost ? i : best_i,`. The compiler used to compile each
+    // incr assignment's RHS BEFORE declaring that assignment's own local
+    // slot (declareLocal ran only after compileExpr), so a self-reference
+    // like this -- and the loop BODY's own read, compiled even earlier --
+    // resolved via Op::LoadFree (the "not a known local, might be dynamic"
+    // fallback) instead of Op::LoadLocal. That's not just an extra
+    // "unknown variable" warning: LoadFree runs identically on every
+    // iteration once compiled, so it NEVER saw what Op::StoreLocal had
+    // written moments earlier at runtime -- a genuinely wrong final
+    // result (undef), not merely a cosmetic warning-count mismatch. Real
+    // OpenSCAD gives [4] here (one "unknown variable" warning for the
+    // first, genuinely-unassigned read, then the accumulator works
+    // correctly from there). Fixed by pre-declaring every incr name's slot
+    // before compiling the condition/body/incr expressions at all.
+    assert_eq!(run_capturing_echo("function myloop(n) =\n    [for (i=0, bestcost=1/0;\n          i<=n;\n          bestcost = (i==2||i==4) ? i : bestcost,\n          best_i = (i==2||i==4) ? i : best_i,\n          i=i+1)\n          if (i==n) best_i];\necho(myloop(5));"), "ECHO: [4]");
+}
+
+// -- Module-body compilation (Stage 2) -------------------------------------
+//
+// Mirrors the function-side Phase B section above: module bodies now
+// compile too (Op::CallModule/NativeStatement/NativeCondJumpIfFalse/
+// NativeIterMaterialize/ForIterNext/ForIterEnd -- see bytecode.hpp and
+// tryCompileModuleBody, bytecode_compiler.cpp), specifically so a
+// recursive module call no longer makes an unbounded native C++ recursive
+// call (no trampoline exists for modules, unlike functions' own tail-call
+// machinery).
+
+#[test]
+fn ModuleBodyCompiles__ForLoopProducesCorrectGeometryCompiled() {
+    // Each iteration's translate()/cube() stays its own separate top-level
+    // body (four disjoint cubes, not boolean-unioned into one manifold).
+    // Asserting bodies.size()
+    // and the outermost bounding box across all of them is what's actually
+    // load-bearing here, not a specific body count guess.
+    let e = eval_src("module row(n) { for (i = [0:n-1]) translate([i * 2, 0, 0]) cube(1); }\nrow(4);");
+    assert_eq!(e.bodies.len(), 4);
+    let mut max_x = 0.0;
+    for body in &e.bodies {
+        max_x = f64::max(max_x, body.solid().bounding_box().max.x);
+    }
+    assert_near!(max_x, 7.0, 1e-9); // last cube at i=3 -> translate([6,0,0]), cube(1) -> max.x = 7
+}
+
+#[test]
+fn ModuleBodyCompiles__IfElseInModuleBodyPicksCorrectBranchCompiled() {
+    let e_true = eval_src("module pick(n) { if (n > 0) cube(5); else sphere(1); }\npick(1);");
+    assert_eq!(e_true.bodies.len(), 1);
+    assert_near!(e_true.bodies[0].solid().bounding_box().max.x, 5.0, 1e-9);
+
+    let e_false = eval_src("module pick(n) { if (n > 0) cube(5); else sphere(1); }\npick(-1);");
+    assert_eq!(e_false.bodies.len(), 1);
+    assert_near!(e_false.bodies[0].solid().bounding_box().max.x, 1.0, 1e-9);
+}
+
+#[test]
+fn ModuleBodyCompiles__ReassignmentInsideForLoopBodyDoesNotSpuriouslyWarn() {
+    // Op::ForIterNext pushes a FRESH child ctx per iteration (see its own
+    // doc comment, bytecode.hpp) specifically so an ordinary local
+    // assignment inside the loop body -- reusing the same NAME every
+    // iteration, a common and unremarkable pattern -- doesn't trip
+    // evalAssignment's own "was assigned on line N but overwritten"
+    // warning from iteration 2 onward. Reusing the SAME ctx across
+    // iterations (the wrong, simpler design) would warn 9 times here.
+    let (log, mut ev) = logged_ev();
+    let ast = parse_src("module row(n) { for (i = [0:n-1]) { r = i * 2; translate([r, 0, 0]) cube(1); } }\nrow(10);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    ev.evaluate(&ast, &ctx, &Default::default(), true).unwrap();
+    assert!(!any_contains(&log.all(), "overwritten"));
+}
+
+// Regression test for a real cache-collision bug: childrenListChunkCache_
+// was keyed by the list's FIRST element alone (a convention borrowed from
+// assignBlockChunkCache_, where it IS sufficient) -- but children()'s
+// forwarding produces two DIFFERENT lists sharing a first element: bare
+// `children()` forwards the caller's whole list, `children(0)` a single-
+// element slice of it. Whichever form ran first poisoned the cache for
+// the other: here, bare children() cached a two-statement chunk keyed by
+// &cubeStmt, then children(0)'s single-element {&cubeStmt} lookup HIT
+// that key and emitted BOTH shapes. Fixed by keying on (front, size).
+#[test]
+fn ModuleBodyCompiles__BareAndIndexedChildrenForwardingDoNotShareACachedChunk() {
+    // m() emits: children() -> cube+sphere, then children(0) -> cube only.
+    // 3 bodies total; the collision bug produced 4 (children(0) emitting
+    // sphere too).
+    let e = eval_src("module m() { children(); children(0); }\nm() { cube(1); sphere(r=1, $fn=8); }");
+    assert_eq!(e.bodies.len(), 3);
+}
+
+// Same collision, opposite statement order -- children(0) caching its
+// single-element chunk first used to TRUNCATE the later bare children()
+// (2 bodies where 3 belong).
+#[test]
+fn ModuleBodyCompiles__IndexedThenBareChildrenForwardingDoNotShareACachedChunk() {
+    let e = eval_src("module m() { children(0); children(); }\nm() { cube(1); sphere(r=1, $fn=8); }");
+    assert_eq!(e.bodies.len(), 3);
+}
+
+#[test]
+fn ModuleBodyCompiles__RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitCompiled() {
+    let e = eval_src("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(10000);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// The "NativeStatement gap" this used to prove: a builtin-with-children
+// statement wrapping a RECURSIVE call used to fall to Op::NativeStatement
+// every single level -- a genuine, repeated native C++ re-entry into the
+// VM (evalChildren -> runCompiledModuleBody -> driveVm), unlike a
+// bare `recur(n-1);` statement, which compiles straight to Op::CallModule
+// and costs zero native stack. Before driveVmNativeDepth_/
+// kMaxDriveVmNativeDepth existed, this pattern segfaulted (exit 139)
+// around n=3000. Op::PushBuiltinWrap (bytecode_compiler.cpp/bytecode_vm.cpp)
+// closes that gap for translate/rotate/scale/mirror/multmatrix/resize/
+// color/#/%/! specifically -- this construct now compiles to real bytecode
+// that runs entirely on the heap-based vmCallStack_, so it SUCCEEDS instead
+// of hitting the native-reentry guard at all. Depth 1500 (not the old
+// 3000): comfortably past the old ~40-55 native-reentry ceiling, but under
+// kMaxCsgTreeDepth's own 5000 -- translate() genuinely nests real tree
+// structure (unlike a bare module call, which splices flat), so a depth past
+// it would hit THAT unrelated guard instead, which isn't what this test is
+// about; see CsgTree's own depth-guard tests (test_csg_tree.cpp) for that
+// one. See UnionWrappedRecursionStillHitsTheNativeReentryGuardControlled-
+// Error, below, for proof the guard itself still works for a construct
+// this fix deliberately doesn't cover.
+#[test]
+fn ModuleBodyCompiles__RecursiveTranslateWrappedCallSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { translate([0,0,n]) recur2(n); }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// Same shape, multmatrix() instead of translate() -- both share
+// resolveTransform/computeTransformParams, but detected/dispatched
+// separately at compile time (a different registry.cpp entry), so this is
+// a real, independent proof it's not just translate() that got covered.
+#[test]
+fn ModuleBodyCompiles__RecursiveMultmatrixWrappedCallSucceedsWellPastTheOldNativeReentryLimit() {
+    let e =
+        eval_src("module recur(n) { multmatrix([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]) recur2(n); }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// Same shape, color() -- the Color-kind branch (computeColorParams, a
+// separate ctxChain-pushing path from Transform's own), not just Transform.
+#[test]
+fn ModuleBodyCompiles__RecursiveColorWrappedCallSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { color(\"red\") recur2(n); }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// Same shape, `#` (highlight) -- the Modifier-kind branch (no arg
+// resolution, no ctxChain push at all), and the ONLY one of the 3 kinds
+// reached via a NodeKind case rather than resolveDispatch() lookup.
+#[test]
+fn ModuleBodyCompiles__RecursiveModifierWrappedCallSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { #recur2(n); }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// union()/difference()/intersection() now have their own real bytecode
+// (Op::PushCsgWrap/CsgGroupStart/CsgGroupEnd/PopCsgWrap) instead of falling
+// to Op::NativeStatement -- see that op's own doc comment (bytecode.hpp)
+// for why they needed a bespoke bracket rather than just reusing
+// Op::PushBuiltinWrap's. A union()/difference()/intersection()-wrapped
+// recursive call no longer costs any native reentry at all: `recur2(n);`
+// (a resolved user-module call) compiles inline to Op::CallModule, a pure
+// in-VM push, so the whole chain never touches driveVmNativeDepth_.
+// Depth 1500 (same figure the PushBuiltinWrap/CallChildren tests above use)
+// comfortably clears the old 40-level Windows-unsafe native-reentry ceiling
+// while staying under kMaxCsgTreeDepth=5000 -- each `recur` level's own
+// union() still contributes one real CSGNode to the tree (this fix
+// eliminates native-stack cost, not CSG-tree depth, which is an orthogonal,
+// unrelated cap on the RESULT shape, not the call chain).
+#[test]
+fn ModuleBodyCompiles__UnionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { union() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// The SAME chain pushed deep enough (6000 levels, one union() CSGNode per
+// `recur` level) now hits the orthogonal, pre-existing CSG-TREE-depth guard
+// (kMaxCsgTreeDepth=5000, csg_resolve.cpp) instead of a native-reentry
+// guard -- proves the native-reentry elimination didn't silently trade one
+// crash risk for an unguarded one; something still stops an unreasonably
+// deep result, just a different (and correctly-named) error now.
+#[test]
+fn ModuleBodyCompiles__UnionWrappedRecursionPastCsgTreeDepthLimitStillErrorsCleanly() {
+    let e = try_eval_src("module recur(n) { union() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(6000);", EvalOptions::default()).1.unwrap_err();
+    let what = e.message().to_string();
+    assert!(what.contains("Recursion too deep while building geometry"));
+}
+
+// difference()/intersection() get the same treatment -- one representative
+// test each rather than the full union() coverage above, since all three
+// share emitCsgWrap/Op::PushCsgWrap verbatim (only the runtime `op` string
+// differs, consumed solely by generateCsg at generate time, never by the
+// compiled path itself).
+#[test]
+fn ModuleBodyCompiles__DifferenceWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { difference() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+#[test]
+fn ModuleBodyCompiles__IntersectionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { intersection() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// group_sizes/multi-body-operand grouping correctness under the COMPILED
+// path (test_booleans.cpp's own Difference.MultipleBodiesInFirstStatement
+// FormOnePositiveOperand/Union.MultipleBodiesInFirstStatementAllSurvive
+// already cover this; this pins it inside a MODULE body, not just a top-level
+// script, since that's the shape emitCsgWrap actually compiles).
+#[test]
+fn ModuleBodyCompiles__CsgWrapGroupingSurvivesInsideACompiledModuleBody() {
+    // First statement's own union() contributes TWO disjoint bodies (one
+    // group, size 2); the second statement subtracts a cube overlapping
+    // only the first of those two by 1. A flat (non-grouped) evaluation
+    // would instead treat the second cube as its own separate operand.
+    let e = eval_src("module m() {  difference() {    union() { cube(2); translate([10,0,0]) cube(2); }    translate([1,0,0]) cube(2);  }}m();");
+    assert_eq!(e.bodies.len(), 1);
+    // 16 - overlap(1*2*2=4) = 12, same expected volume as the top-level test.
+    assert_near!(e.bodies[0].solid().volume(), 12.0, 1e-6);
+}
+
+// $-named-argument propagation into a compiled CSG wrap's children --
+// union/difference/intersection take no positional args in real OpenSCAD,
+// but `difference($fn=8) {...}` is legal and must still reach its children,
+// exactly like resolveCsg's own resolveCallArgs call preserves natively
+// (booleans.cpp). Verifies Op::PushCsgWrap's ctx push (unconditional,
+// unlike PushBuiltinWrap's Transform/Color-only push) actually carries it.
+#[test]
+fn ModuleBodyCompiles__DollarArgPropagatesIntoCompiledCsgWrapChildren() {
+    assert_eq!(run_capturing_echo("module m() { union($fn = 9) { echo($fn); cube(1); } }\nm();"), "ECHO: 9");
+}
+
+// Assignment-before-geometry ordering: resolveCsg evaluates EVERY
+// assignment child first, regardless of source interleaving with geometry
+// statements, THEN each geometry statement in its own group -- emitCsgWrap
+// mirrors this with a separate compile pass, not source order. A geometry
+// statement referencing a LATER-in-source assignment must still see it.
+#[test]
+fn ModuleBodyCompiles__CompiledCsgWrapEvaluatesAllAssignmentsBeforeAnyGeometryStatement() {
+    let e = eval_src(concat!(
+        "module m() {  union() {    translate([sz, 0, 0]) cube(1);",
+        // geometry statement first in SOURCE order
+        "    sz = 5;",
+        // assignment second in source order
+        "  }}m();",
+    ));
+    assert_eq!(e.bodies.len(), 1);
+    assert_near!(e.bodies[0].solid().volume(), 1.0, 1e-6);
+}
+
+// -- hull()/minkowski()/render()/linear_extrude()/rotate_extrude()/ --------
+// -- projection()/offset()/roof() -- closing the last real native-reentry --
+// -- gap, via 6 new BuiltinWrapSite::Kind values sharing Op::PushBuiltinWrap
+// -- itself rather than a new bracket (see that op's own doc comment). ------
+// Every test here mirrors UnionWrappedRecursionSucceedsWellPastTheOldNative
+// ReentryLimit's own shape/depth (1500 -- comfortably past the old 40-level
+// native ceiling, comfortably under kMaxCsgTreeDepth=5000). Dimension-
+// mismatched constructs (linear_extrude/rotate_extrude/projection/offset/
+// roof all expect 2D children, but nesting one inside itself recursively
+// means every non-leaf level's own "child" is really the 3D/2D RESULT of
+// the next level down, not raw 2D input) intentionally don't assert a
+// specific body count/volume -- recursively self-nesting one of these
+// isn't an idiomatic real pattern the way union()/hull()/translate() are;
+// the only thing worth proving here is that deep recursion no longer
+// throws "Recursion too deep (native call stack)".
+
+#[test]
+fn ModuleBodyCompiles__HullWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { hull() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+#[test]
+fn ModuleBodyCompiles__MinkowskiWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { minkowski() { cube(0.1); recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+#[test]
+fn ModuleBodyCompiles__RenderWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { render() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+#[test]
+fn ModuleBodyCompiles__LinearExtrudeWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    eval_src("module recur(n) { linear_extrude(1) { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { square(1); } }\nrecur(1500);");
+}
+
+#[test]
+fn ModuleBodyCompiles__RotateExtrudeWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    eval_src("module recur(n) { rotate_extrude() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { translate([1,0]) square(1); } }\nrecur(1500);");
+}
+
+#[test]
+fn ModuleBodyCompiles__ProjectionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    eval_src("module recur(n) { projection() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+}
+
+// offset() is 2D->2D -- unlike the dimension-changing group above, nesting
+// it inside itself really does feed each level's REAL 2D output into the
+// next level's real offsetting work at generate time, unlike linear_
+// extrude/rotate_extrude/projection/roof (whose intermediate levels see a
+// dimension-mismatched, effectively-empty child). offset(r=1) with a
+// nonzero radius compounds: each level's rounded-join offsetting grows
+// both the shape's size AND its vertex count (more arc segments per
+// corner, applied to an already-larger corner count from the level below)
+// -- genuinely exponential blowup by depth 1500, confirmed by hanging for
+// minutes before this test was rewritten. delta=0 (Square/Miter join,
+// never the Round path that adds arc segments) is a real geometric no-op
+// at every level -- exercises the exact same compiled opcode path with
+// none of the compounding cost.
+#[test]
+fn ModuleBodyCompiles__OffsetWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    eval_src("module recur(n) { offset(delta=0) { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { square(1); } }\nrecur(1500);");
+}
+
+#[test]
+fn ModuleBodyCompiles__RoofWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    eval_src("module recur(n) { roof() { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { square(4, center=true); } }\nrecur(1500);");
+}
+
+// $-named-argument propagation into a compiled Passthrough-kind wrap's
+// children -- mirrors DollarArgPropagatesIntoCompiledCsgWrapChildren, above,
+// for the OTHER kind (Passthrough/LinearExtrude/etc.) that also pushes a
+// possibly-$-scoped ctx unconditionally.
+#[test]
+fn ModuleBodyCompiles__DollarArgPropagatesIntoCompiledHullWrapChildren() {
+    assert_eq!(run_capturing_echo("module m() { hull($fn = 9) { echo($fn); cube(1); } }\nm();"), "ECHO: 9");
+}
+
+// roof()'s warnings come before its children's output, under the compiled
+// path as under the native one -- as in OpenSCAD 2026.02.01, which prints
+// "$fa too small", then "Unknown roof method", then the child's echo.
+#[test]
+fn ModuleBodyCompiles__CompiledRoofWarningsComeBeforeChildrensOwnEcho() {
+    let out = run_capturing_echo(
+        "module m() { roof(method=\"bogus\", $fa=0) { echo(\"child\"); square(4, center=true); } }\nm();");
+    // Asserted as an ordering rather than one exact string: the warning also
+    // carries call-site attribution (", from ... line N" plus TRACE lines,
+    // see formatWarning), which is orthogonal to what this test pins.
+    let clamp_at = out.find("WARNING: $fa too small - clamping to 0.010000");
+    let warn_at = out.find("WARNING: Unknown roof method 'bogus'. Using 'voronoi'.");
+    let echo_at = out.find("ECHO: \"child\"");
+    let clamp_at = clamp_at.unwrap();
+    let warn_at = warn_at.unwrap();
+    let echo_at = echo_at.unwrap();
+    assert!(clamp_at < warn_at);
+    assert!(warn_at < echo_at);
+}
+
+// -- intersection_for -- the TRUE last native-reentry gap, closed by -------
+// -- reusing Op::PushCsgWrap around a compiled cartesian-product loop. -----
+// DebugHooksParity.IntersectionForMarksBodyEntryOnlyNotEachBinding
+// (test_debug_hooks.cpp) and every existing IntersectionFor.* test
+// (test_control_flow.cpp -- including the multi-body-per-iteration
+// grouping case, combineBodies' own union branch) already exercise this
+// new compiled path under the ambient VM-on default and pass unchanged;
+// these two are the NEW behavior this fix specifically adds.
+
+// A recursive call wrapped in intersection_for() used to fall to
+// Op::NativeStatement like every other uncovered construct -- one real
+// native reentry per level, capped at the old kMaxDriveVmNativeDepth=40.
+// `i=[0:0]` (a single-element range) keeps this to one group per level,
+// same shape/depth as the union/difference/intersection depth tests above
+// (comfortably under kMaxCsgTreeDepth=5000).
+#[test]
+fn ModuleBodyCompiles__IntersectionForWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module recur(n) { intersection_for (i = [0:0]) { recur2(n); } }\nmodule recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// Nested (2-dimensional) cartesian product, compiled -- proves
+// compileIntersectionForLoop's reuse of compileForLoop's own multi-
+// dimension ForIterNext/ForIterEnd scaffold is correct for MORE
+// than one dimension, not just the single-assignment shape every other
+// existing intersection_for test uses. i in {0,1}, j in {0,1} -> 4 total
+// iterations, each contributing exactly one echo() call.
+#[test]
+fn ModuleBodyCompiles__CompiledIntersectionForHandlesTwoDimensionalCartesianProduct() {
+    let (log, mut ev) = logged_ev();
+    let ast = parse_src("intersection_for (i = [0,1], j = [0,1]) { echo(i, j); cube(1); }");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    ev.resolve_tree(&ast, &ctx).unwrap();
+    assert_eq!(log.all().len(), 4);
+}
+
+// The BOSL2 attachable() shape this whole effort targets: a wrapper module
+// whose body is just `children();`, applied at every level of a recursive
+// chain. children() used to fall to Op::NativeStatement -- one genuine
+// native C++ reentry (builtinChildren -> evalChildren ->
+// runCompiledModuleBody -> a fresh nested driveVm) per
+// level, measured as 85 of 93 native-reentry hits in a real BOSL2 script.
+// Op::CallChildren resolves the forwarded list at runtime and pushes its
+// chunk onto vmCallStack_ directly (zero native frames), so this now
+// SUCCEEDS well past the old ~40-level Windows-safe ceiling. Depth 1500:
+// same figure the PushBuiltinWrap per-construct tests use -- comfortably
+// past the old ceiling, and tree depth stays flat regardless (children()
+// and user-module calls both splice, no kMaxCsgTreeDepth interaction).
+#[test]
+fn ModuleBodyCompiles__RecursiveChildrenForwardingChainSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module wrap() { children(); }\nmodule recur(n) { if (n > 0) { wrap() recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// Same chain through the INDEXED form -- children(0) shares Op::
+// CallChildren with the bare form (the index is resolved at runtime by
+// the same prepareChildrenForward helper the native path uses), so it
+// gets the same zero-native-reentry treatment, not just bare children().
+#[test]
+fn ModuleBodyCompiles__RecursiveIndexedChildrenForwardingChainSucceedsWellPastTheOldNativeReentryLimit() {
+    let e = eval_src("module wrap() { children(0); }\nmodule recur(n) { if (n > 0) { wrap() recur(n - 1); } else { cube(1); } }\nrecur(1500);");
+    assert_eq!(e.bodies.len(), 1);
+}
+
+// $-forwarding parity for the compiled children() path: a wrapper module's
+// own $-writes (`$fn = 7; children();`) and a children($fn=9)-style
+// named-$ override must both reach the forwarded child, exactly as the
+// native builtinChildren path forwards them (prepareChildrenForward's own
+// $-loop, shared by both paths precisely so they can't drift -- these
+// tests are the proof it actually holds end-to-end through the compiled
+// opcode, not just by construction).
+#[test]
+fn ModuleBodyCompiles__ChildrenForwardingCarriesWrapperDollarWritesCompiled() {
+    assert_eq!(run_capturing_echo("module w() { $fn = 7; children(); }\nw() echo($fn);"), "ECHO: 7");
+}
+
+#[test]
+fn ModuleBodyCompiles__ChildrenForwardingCarriesNamedDollarArgCompiled() {
+    assert_eq!(run_capturing_echo("module w() { children($fn = 9); }\nw() echo($fn);"), "ECHO: 9");
+}
+
+// Regression test for a real bug this same investigation caught:
+// enterUserCall's own depth guard used to check callStack_.size()
+// directly -- but callStack_ also grows from cheap, zero-native-cost
+// COMPILED module-call pushes (skipDepthGuard=true), which must not
+// count toward the native-stack-safety ceiling a LATER genuinely
+// native call (skipDepthGuard=false) is guarded by. Caught for
+// real: a live BOSL2 script's own ambient callStack_ depth (mostly
+// compiled Op::CallModule pushes) reached the mid-30s, tripping
+// kMaxUserCallDepth=30 for a plain function call even though the REAL
+// native C++ nesting at that point was nowhere near it. Fixed via
+// nativeUserCallDepth_ (evaluator.hpp), a separate counter incremented
+// only for skipDepthGuard=false pushes.
+//
+// recur() recurses 100 levels deep via bare `recur(n-1);` (pure
+// Op::CallModule, skipDepthGuard=true, zero native cost, well past the
+// old kMaxUserCallDepth=30) before calling leaf() at the base case --
+// forced to run INTERPRETED (skipDepthGuard=false) by a body the compiler
+// refuses (a profile_time() expression). Before the fix, this leaf() call -- genuinely nested only 1
+// real native frame deep -- would have falsely tripped the guard purely
+// from callStack_'s own ambient depth.
+#[test]
+fn ModuleBodyCompiles__DeepCompiledModuleRecursionDoesNotFalselyTripTheInterpretedFunctionGuard() {
+    let mut ev = Evaluator::default();
+    let ast = parse_src("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(leaf()); } }\nfunction leaf() = profile_time(\"leaf\") 1;\nrecur(100);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    let tree = ev.resolve_tree(&ast, &ctx).unwrap();
+    assert_eq!(tree.len(), 1);
+    assert_eq!(tree[0].kind, "cube");
+}
+
+// The realistic case the NativeStatement-gap fix actually targets: the
+// RECURSIVE call itself is a bare statement (pure Op::CallModule, zero
+// native stack, bounded only by the heap-sized kMaxVmCallStackDepth), and
+// only a non-recursive LEAF statement per level is builtin-wrapped. Each
+// such native re-entry completes immediately (no further recursion inside
+// it), so driveVmNativeDepth_ never nests past 1-2 regardless of how deep
+// `n` goes -- proving driveVmNativeDepth_'s new guard doesn't wrongly cap
+// this well past kMaxUserCallDepth=30/kMaxDriveVmNativeDepth=30.
+#[test]
+fn ModuleBodyCompiles__DeepPureVmRecursionWithNonRecursingBuiltinWrappedLeafSucceeds() {
+    let e = eval_src("module recur(n) {  if (n > 0) {    translate([0,0,n]) cube(1);    recur(n - 1);  } else {    cube(1);  }}recur(100);");
+    assert_eq!(e.bodies.len(), 101);
+}
+
+// The `#`/`!` modifier used to dispatch its single wrapped child via a
+// hand-rolled checkDebug()+statement-evaluation pair, bypassing
+// evalChildren entirely -- so
+// a `#`/`!`-wrapped recursive module call never got the NativeStatement-gap
+// fix's Op::CallModule treatment, unlike an otherwise-identical `translate`-
+// wrapped call. Same shape as
+// DeepPureVmRecursionWithNonRecursingBuiltinWrappedLeafSucceeds, just with
+// `#` instead of `translate` wrapping the non-recursing leaf, proving the
+// fix now applies here too.
+#[test]
+fn ModuleBodyCompiles__DeepPureVmRecursionWithNonRecursingModifierWrappedLeafSucceeds() {
+    let e = eval_src("module recur(n) {  if (n > 0) {    #translate([0,0,n]) cube(1);    recur(n - 1);  } else {    cube(1);  }}recur(100);");
+    assert_eq!(e.bodies.len(), 101);
+}
+
+// -- Leaf-statement compilation (Assignment/ModularEcho/ModularAssert/ -----
+// -- ModularLet get real bytecode instead of Op::NativeStatement) ---------
+
+#[test]
+fn ModuleBodyCompiles__AssignmentStatementCompilesWithDollarVarAndOverwrittenWarning() {
+    let captured = run_capturing_echo(concat!(
+        "$fn = 6;\nfunction f() = $fn;\necho(f());\nx = 1;\nx = 2;\n",
+        // overwritten warning
+        "echo(x);\n",
+    ));
+    assert!(captured.contains("ECHO: 6"));
+    assert!(captured.contains("was assigned on line"));
+    assert!(captured.contains("but was overwritten"));
+    assert!(captured.contains("ECHO: 2"));
+}
+
+#[test]
+fn ModuleBodyCompiles__EchoStatementCompilesWithNamedAndPositionalArgs() {
+    assert_eq!(run_capturing_echo("echo(1, b=2, 3);"), "ECHO: 1, b = 2, 3");
+}
+
+#[test]
+fn ModuleBodyCompiles__AssertStatementCompilesWithNamedArgsInReverseOrder() {
+    // Named args in reverse order (message before condition), PLUS a 3rd,
+    // logically-unused positional argument: the condition is found, the
+    // pass skips every other argument (see compileAssert), and the
+    // extra positional argument still warns.
+    let captured =
+        run_capturing_echo("assert(message=\"unused, condition true\", condition=true, echo(\"side effect\") 1);\necho(\"reached\");\n");
+    assert!(!captured.contains("ECHO: \"side effect\""));
+    assert!(captured.contains("ECHO: \"reached\""));
+}
+
+// A passing assert() evaluates only its condition -- a deliberate
+// divergence from OpenSCAD, which evaluates the message too (see
+// compileAssert, bytecode_compiler.cpp). Each script runs in both the statement and the
+// expression form.
+
+struct AssertRun {
+    log: String,
+    error: String,
+}
+fn run_assert(code: &str) -> AssertRun {
+    let (e, r) = try_run_script(code, EvalOptions::default());
+    AssertRun {
+        log: e.messages().join("\n"),
+        error: r.err().map(|e| e.message().to_string()).unwrap_or_default(),
+    }
+}
+const K_ASSERT_PRELUDE: &str = "function noisy() = echo(\"called\") \"m\";\n";
+
+#[test]
+fn AssertShortCircuit__PassingAssertSkipsTheMessage() {
+    for msg in ["echo(\"e\") \"m\"", "nosuch", "noisy()", "undef + 1"] {
+        for code in [&format!("{}{}{}", "assert(true, ", msg, ");"),
+                                       &format!("{}{}{}", "function f(x) = assert(x, ", msg, ") 1; y = f(true);"),
+                                       &format!("{}{}{}", "x = assert(true, ", msg, ") 2;")] {
+            let r = run_assert(&format!("{K_ASSERT_PRELUDE}{}", code));
+            assert_eq!(r.log, "");
+            assert_eq!(r.error, "");
+        }
+    }
+}
+
+#[test]
+fn AssertShortCircuit__FailingAssertStillEvaluatesTheMessage() {
+    for code in ["assert(false, noisy());", "function f(x) = assert(x, noisy()) 1; y = f(false);",
+                                   "x = assert(false, noisy()) 2;"] {
+        let r = run_assert(&format!("{K_ASSERT_PRELUDE}{}", code));
+        assert_eq!(r.log, "ECHO: \"called\"");
+        assert!(r.error.contains("failed: \"m\""));
+    }
+    let w = run_assert("assert(0, nosuch);");
+    assert!(w.log.contains("Ignoring unknown variable \"nosuch\""));
+    assert!(w.error.contains("Assertion '0' failed: undef"));
+    // Message given before the condition: the condition is still
+    // evaluated first.
+    let o = run_assert("assert(message=echo(\"msg\") \"m\", condition=echo(\"cond\") false);");
+    assert_eq!(o.log, "ECHO: \"cond\"\nECHO: \"msg\"");
+    assert!(o.error.contains("failed: \"m\""));
+}
+
+#[test]
+fn AssertShortCircuit__PassingAssertStillWarnsAboutUnexpectedArguments() {
+    for code in ["assert(true, \"m\", 3);", "function f(x) = assert(x, \"m\", 3) 1; y = f(true);",
+                                   "assert(true, bogus=1);", "x = assert(true, bogus=1) 2;"] {
+        let r = run_assert(code);
+        assert!(r.log.contains("Too many unnamed arguments supplied") ||
+                    r.log.contains("variable \"bogus\" not specified as parameter"));
+        assert_eq!(r.error, "");
+    }
+    // `assert(...) children` still runs the children once passed.
+    assert_eq!(run_assert("assert(true, nosuch) echo(\"child\");").log, "ECHO: \"child\"");
+}
+
+#[test]
+fn ModuleBodyCompiles__AssertStatementCompiledFormFailsWithNamedMessage() {
+    let e = try_eval_src("assert(condition=false, message=\"custom\");", EvalOptions::default()).1.unwrap_err();
+    let what = e.message().to_string();
+    assert!(what.contains("Assertion 'false' failed"));
+    assert!(what.contains("\"custom\""));
+}
+
+#[test]
+fn ModuleBodyCompiles__LetBlockStatementSeesItsOwnEarlierSiblingAssignment() {
+    // b's RHS sees THIS let-block's own a=2, not the outer a=1, so b is 3.
+    // The statement form has the same sequential visibility the expression
+    // form does, and the binding still does not escape the block.
+    //
+    // This test previously asserted "ECHO: 2, 2" -- b seeing the outer a --
+    // and called that a documented divergence. It was not: real OpenSCAD
+    // 2026.02.01 echoes "2, 3" then "1", which is what we now produce. BOSL2 depends on the sequential form (isosurface.scad chains
+    // five bindings where each uses the previous).
+    assert_eq!(run_capturing_echo("a = 1;\nlet (a = 2, b = a + 1) { echo(a, b); }\necho(a);\n"), "ECHO: 2, 3\nECHO: 1");
+}
+
+#[test]
+fn ModuleBodyCompiles__LetBlockStatementIsolatesDollarVarOverrideFromLaterStatements() {
+    assert_eq!(run_capturing_echo("function f() = $fn;\n$fn = 10;\nlet ($fn = 99) { echo(f()); }\necho(f());\n"), "ECHO: 99\nECHO: 10");
+}
+
+#[test]
+fn ModuleBodyCompiles__NestedLetExpressionInsideCompiledStatementArgumentAllocatesSlotsCorrectly() {
+    // Exercises the numSlots/frame->slots fix -- a compiled module-body
+    // statement's own inline argument can itself contain a LetOp
+    // EXPRESSION (as opposed to the ModularLet STATEMENT form, above),
+    // which DOES use real local slots (unlike anything else in a module
+    // chunk) -- without frame->slots sized to chunk.numSlots, this
+    // indexes out of bounds.
+    assert_eq!(run_capturing_echo("echo(let(x = 5, y = x + 1) x + y);\nv = let(q = 3) q * q;\necho(v);\n"), "ECHO: 11\nECHO: 9");
+}
+
+#[test]
+fn ModuleBodyCompiles__RecursiveModuleThrowingPartwayUnwindsCleanlyAndVmFrameRunsAgain() {
+    let mut ev = Evaluator::default();
+    let ast1 =
+        parse_src("module recur(n) { if (n > 0) { recur(n - 1); } else { assert(false, \"boom\"); } }\nrecur(5000);");
+    let scope1 = build_scopes(&ast1);
+    let ctx1 = EvalContext::make_root(&scope1);
+    assert!(ev.evaluate(&ast1, &ctx1, &Default::default(), true).is_err());
+
+    // A second, unrelated script on the SAME Evaluator afterward -- if any
+    // VmFrame/treeStack_ frame/callStack_ entry leaked from the throw
+    // above, this would crash, misbehave, or show a corrupted pool.
+    let ast2 = parse_src("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(2000);");
+    let scope2 = build_scopes(&ast2);
+    let ctx2 = EvalContext::make_root(&scope2);
+    let bodies = ev.evaluate(&ast2, &ctx2, &Default::default(), true).unwrap();
+    assert_eq!(bodies.len(), 1);
+}
+
+#[test]
+fn ModuleBodyCompiles__DollarVarSetEarlyStaysVisibleDeepInARecursiveModuleChainCompiled() {
+    // The module-call analog of TailCalls.DollarVarSetEarlyInANonTailCompiled
+    // ChainStaysVisibleManyLevelsDeep (test_tail_calls.cpp) -- each
+    // recursive level is a genuine Op::CallModule push (its own VmFrame,
+    // its own ctxChain entry via buildModuleChildCtx's callCtxFor), not a
+    // hop -- $probe (dyn, isolate=false) must still resolve 2000 real
+    // pushes deep.
+    assert_eq!(run_capturing_echo("module recur(n) { if (n > 0) { recur(n - 1); } else { echo($probe); } }\nlet($probe = 77) recur(2000);"), "ECHO: 77");
+}
+
+#[test]
+fn ModuleBodyCompiles__NestedModuleClosureOverReassignedParameterCompiles() {
+    // Regression test for a real bug caught while building this feature:
+    // The outermost module call's compiled branch used to skip the callStack_
+    // bracket entirely (assuming, wrongly, that some OUTER caller already
+    // did it -- true for a NESTED Op::CallModule call, never true for
+    // THIS, the outermost entry point) -- silently breaking callCtxFor's
+    // span-containment closure search for any module declared INSIDE
+    // another module's body, which hung (an infectious infinite loop, not
+    // a clean failure) rather than crashing outright.
+    let e = eval_src("module outer(edges) {  edges = edges * 2;  module inner() { cube(edges); }  inner();}outer(3);");
+    assert_eq!(e.bodies.len(), 1);
+    assert_near!(e.bodies[0].solid().bounding_box().max.x, 6.0, 1e-9);
+}
+
+#[test]
+fn ModuleBodyCompiles__ParentModulesCountIsAccurateAtEachNestingLevelCompiled() {
+    // Evaluator::moduleCallDepth_ replaced a full callStack_ rescan per
+    // module call (buildModuleChildCtx's own $parent_modules) with an
+    // incrementally maintained counter -- found necessary because the
+    // rescan is O(depth), turning a script recursing 64,000 modules deep
+    // (no geometry cost at all, just the recursion itself) from an
+    // expected-linear ~1s into an actual ~5.5s, and 128,000 deep into
+    // ~22s (quadratic, confirmed by doubling depth and watching wall time
+    // roughly quadruple) -- entirely invisible at the small depths any of
+    // this session's OTHER tests exercise. This test is the correctness
+    // half of that fix: increment/decrement must land on exactly the
+    // right call, at every depth, or $parent_modules silently drifts.
+    assert_eq!(run_capturing_echo("module inner() { echo($parent_modules); }\nmodule mid() { inner(); }\nmodule outer() { mid(); }\nouter();"), "ECHO: 3");  // OpenSCAD counts the module itself (checked, 2026.02.01)
+}
+
+#[test]
+fn ModuleBodyCompiles__ParentModulesCountRecoversCorrectlyAfterACaughtExceptionCompiled() {
+    // The exception-unwind path (Evaluator::exitUserCallException, and
+    // driveVm's own teardownVmCallStackDownTo for a compiled chain) must
+    // decrement moduleCallDepth_ exactly as often as the success path
+    // does -- otherwise a caught error inside a deep module chain would
+    // leave every SUBSEQUENT $parent_modules read permanently wrong (an
+    // off-by-N leak, not a crash, so nothing else would catch it).
+    let (log, mut ev) = logged_ev();
+    let ast1 = parse_src("module inner() { assert(false, \"boom\"); }\nmodule outer() { inner(); }\nouter();");
+    let scope1 = build_scopes(&ast1);
+    let ctx1 = EvalContext::make_root(&scope1);
+    assert!(ev.resolve_tree(&ast1, &ctx1).is_err());
+
+    // Same Evaluator instance, a second, unrelated script -- if the throw
+    // above leaked moduleCallDepth_ increments, THIS $parent_modules read
+    // would be wrong even though nothing here is nested at all.
+    let ast2 = parse_src("module inner() { echo($parent_modules); }\nmodule outer() { inner(); }\nouter();");
+    let scope2 = build_scopes(&ast2);
+    let ctx2 = EvalContext::make_root(&scope2);
+    ev.resolve_tree(&ast2, &ctx2).unwrap();
+    assert_eq!(log.last(), "ECHO: 2");  // inner and outer, as OpenSCAD counts
+}
+
+#[test]
+fn ModuleBodyCompiles__NestedModuleClosureStillWorksAfterADeepUnrelatedRecursiveDetour() {
+    // Regression test for Evaluator::activeDeclRefcount_ (callCtxFor's own
+    // O(depth) callStack_ scan replaced with a refcounted set of DISTINCT
+    // active declarations -- see its own doc comment, evaluator.hpp, for
+    // the O(depth^2) perf cliff this fixes). The refcount for `deep`
+    // should go all the way back to exactly 0 once its 5000-deep
+    // recursive detour unwinds -- if the enter/exit accounting were even
+    // slightly off (e.g. missing a decrement somewhere), `deep`'s own
+    // entry would leak into activeDeclRefcount_ forever, which wouldn't
+    // break correctness here (deep's own span can't contain outer/inner's)
+    // but WOULD mean this test is exercising a real leak undetected by
+    // simpler tests. Bounding `deep`'s own recursion at a shallow depth
+    // first (to confirm it terminates cleanly) then going deep is the
+    // point: it must not corrupt the SEPARATE outer/inner closure check
+    // that runs after it, on the same Evaluator.
+    let (log, mut ev) = logged_ev();
+    let ast = parse_src("function deep(n) = n <= 0 ? 0 : 1 + deep(n - 1);\nmodule outer(edges) {  edges = edges * 2;  module inner() { echo(edges); }  inner();}echo(deep(5000));outer(3);");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    ev.resolve_tree(&ast, &ctx).unwrap();
+    assert_eq!(log.last(), "ECHO: 6"); // 3*2, seen via inner's own closure over outer's reassigned edges
+}
+
+#[test]
+fn ModuleBodyCompiles__ATailHopLeavesNoDeclarationActive() {
+    // A tail call swaps the declaration on its frame (recordTailCallHop);
+    // the frame's exit must retire the declaration it ended on, not the one
+    // it was entered with, or the callee stays "active" for good and every
+    // later call scans past it.
+    let mut ev = Evaluator::default();
+    let ast = parse_src("function b(n) = n <= 0 ? 0 : b(n - 1);\nfunction a(n) = b(n);\nfunction c(n) = a(n) + 1;\nx = c(3);\ny = [for (i = [0:9]) c(i)];");
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    ev.resolve_tree(&ast, &ctx).unwrap();
+    assert_eq!(ev.active_declaration_count(), 0);
+}
+
+// Op::Call* read their arguments straight off the calling frame's operand
+// stack rather than copying them into a std::vector first, and truncate that
+// stack once they have been moved out. Every case below is one where getting
+// the truncation point wrong (off by the callee, off by an argument, or done
+// too early) silently corrupts a value that is NOT part of the call:
+// operands of the surrounding expression sitting underneath it, a
+// zero-argument call whose only stack entry is the callee, and a call whose
+// own arguments are themselves calls (so the inner call truncates while the
+// outer one's earlier arguments are still on the stack below).
+#[test]
+fn BytecodeCompiler__CallsTruncateExactlyTheirOwnOperandStackEntries() {
+    let defs = "function add(a, b) = a + b;\nfunction one() = 1;\ng = function(a, b) a * 10 + b;\nz = function() 99;\n";
+
+    // Arguments that are themselves calls, and a surrounding list whose
+    // earlier elements are still on the stack while the later ones run.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo([one(), add(add(1, 2), one()), 7]);")), "ECHO: [1, 4, 7]");
+    // Named and positional mixed, still exactly two stack entries to drop.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo([5, add(b = 2, a = 3), 6]);")), "ECHO: [5, 5, 6]");
+    // Closure call: the callee sits UNDER its arguments and goes with them.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo([4, g(1, 2), 8]);")), "ECHO: [4, 12, 8]");
+    // Zero-argument closure call -- the callee is the only entry to drop.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo([4, z(), 8]);")), "ECHO: [4, 99, 8]");
+    // An unknown callee still has to drop its arguments and its callee.
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "nope = undef;\necho([4, nope(1, 2), 8]);")), "WARNING: Ignoring unknown function 'nope' in file <string>, line 6\nECHO: [4, undef, 8]");
+    // Builtins take the same path (buildCallArgs off the same stack slots).
+    assert_eq!(run_capturing_echo(&format!("{}{}", defs, "echo([4, max(1, 9, 2), min([3, 1]), 8]);")), "ECHO: [4, 9, 1, 8]");
+}
+
+// Op::CallFn/CallFnTail bind arguments to parameters using a plan their call
+// site worked out at COMPILE time (CompiledChunk::CallSite::argBinds) instead
+// of matching names at runtime. Every rule the old name-matching had is
+// pinned here, because a plan that gets one wrong silently passes the wrong
+// value rather than failing loudly.
+#[test]
+fn BytecodeCompiler__CompileTimeArgumentPlanMatchesTheNameMatchingRules() {
+    let f = "function f(a, b, c = 30) = str(a, \"/\", b, \"/\", c);\n";
+
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, 2));")), "ECHO: \"1/2/30\"");        // default fills c
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, 2, 3));")), "ECHO: \"1/2/3\"");
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(c = 3, a = 1, b = 2));")), "ECHO: \"1/2/3\""); // all named, out of order
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, c = 3, b = 2));")), "ECHO: \"1/2/3\"");     // positional then named
+    // A named argument overriding a parameter an earlier POSITIONAL already
+    // filled: the later write wins, with OpenSCAD 2026.11's warning.
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, 2, a = 9));")), "WARNING: argument \"a\" overrides positional argument in file <string>, line 2\nECHO: \"9/2/30\"");
+    // A positional argument takes the next parameter not already bound, as
+    // OpenSCAD's Parameters::parse does: `1` binds a, and `5` skips the
+    // named b and binds c. (This once pinned "1/5/30", overwriting b, which
+    // OpenSCAD never does: BelfrySCAD #1128.)
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(b = 2, 1, 5));")), "ECHO: \"1/2/5\"");
+    // An unmatched name is dropped, with a warning naming the CALLER.
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, 2, bogus = 9));")), "WARNING: variable \"bogus\" not specified as parameter in file <string>, line 2\nECHO: \"1/2/30\"");
+    // One warning for running past the parameter list, not one per extra.
+    assert_eq!(run_capturing_echo(&format!("{}{}", f, "echo(f(1, 2, 3, 4, 5));")), "WARNING: Too many unnamed arguments supplied in file <string>, line 2\nECHO: \"1/2/3\"");
+
+    // A $-parameter binds dynamically, and an UNDECLARED $-name still reaches
+    // the callee's dynamic scope rather than being dropped like a plain one.
+    assert_eq!(run_capturing_echo("function g(a, $s = 1) = str(a, \"/\", $s);\necho(g(1, $s = 7));"), "ECHO: \"1/7\"");
+    assert_eq!(run_capturing_echo("function h(a) = str(a, \"/\", $undeclared);\necho(h(1, $undeclared = 5));"), "ECHO: \"1/5\"");
+
+    for (call, expected) in [
+             ("f(1, 2)", "ECHO: \"1/2/30\""),
+             ("f(c = 3, a = 1, b = 2)", "ECHO: \"1/2/3\""),
+             ("f(1, c = 3, b = 2)", "ECHO: \"1/2/3\""),
+             ("f(1, 2, a = 9)", "WARNING: argument \"a\" overrides positional argument in file <string>, line 2\nECHO: \"9/2/30\""),
+             ("f(b = 2, 1, 5)", "ECHO: \"1/2/5\""),
+         ] {
+        assert_eq!(run_capturing_echo(&format!("{f}echo({call});")), expected);
+    }
+
+    // Tail position takes a different binding path (a hop rebinds the frame
+    // in place) -- same rules, and the recursion must still terminate.
+    assert_eq!(run_capturing_echo("function count(n, acc = 0) = n <= 0 ? acc : count(n - 1, acc + n);\necho(count(100));"), "ECHO: 5050");
+    assert_eq!(run_capturing_echo("function count(n, acc = 0) = n <= 0 ? acc : count(acc = acc + n, n = n - 1);\necho(count(100));"), "ECHO: 5050");
+}
+
+// A declaration may repeat a parameter name. BOSL2's regular_prism() declares
+// both `length` and `height` twice, and three of its own documentation
+// examples stopped rendering when the compile-time argument plan bound only
+// the first of them -- the body read undef from whichever slot the repeated
+// name finally resolved to, and asserted. The name-matching path this
+// replaced filled every parameter of that name, because it walked the
+// PARAMETERS asking which argument matched, not the other way round.
+#[test]
+fn BytecodeCompiler__ARepeatedParameterNameIsBoundEveryTimeItAppears() {
+    let f = "function f(a, height, b, height) = str(a, \"/\", height, \"/\", b);\n";
+    let g = "function g(height, b, height) = str(height, \"/\", b);\n";
+
+    for (src, call) in [
+             (f, "f(a = 1, height = 20, b = 2)"),   // named
+             (f, "f(1, 20, 2)"),                    // positional landing on the first copy
+             (g, "g(20, 2)"),                       // repeated name in first position
+             (f, "f(a = 1, b = 2, height = 20)"),   // named, out of order
+         ] {
+        let compiled = run_capturing_echo(&format!("{src}echo({call});"));
+        assert!(compiled.contains("20"));
+    }
+}
+
+// Every named slot keeps its source name, for the debugger.
+#[test]
+fn BytecodeCompiler__SlotsKeepTheirSourceNames() {
+    let ast = parse_src("function f(a, b) = let(c = a + b) [for (i = [0:c]) i * a];");
+    let scope = build_scopes(&ast);
+    let chunk = compile_function(&ast[0], &setup(&scope));
+    let named: Vec<_> = chunk.slot_names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
+    assert_eq!(named, ["a", "b", "c", "i"]);
+    assert!(chunk.slot_names.len() <= chunk.num_slots as usize);
+}
+
+// A literal that captures a local and reads a file-level global (BOSL2's
+// tex_taper lookup literal, skin.scad) or a module's parameter is
+// registered to run compiled. The module-parameter one used to stay
+// interpreted, for fear of the O(n^2) capture chaining containsLoadFree
+// describes; that came from let-bound names looked up by name, which are
+// slots now, and a module's local is a plain value in the captured trail.
+#[test]
+fn BytecodeCompiler__LiteralsReadingGlobalsOrModuleLocalsRunCompiled() {
+    let src = "E = 0.5;\nfunction g(y) = let(j = y) function(x) x > 0 ? x + j + E : 0;\nmodule m(k) { function h(y) = let(j = y) function(x) x > 0 ? x + j + k : 0; echo(g(1)(2), h(1)(2)); }\nm(10);";
+    let ast = parse_src(src);
+    let scope = build_scopes(&ast);
+    let g = compile_function(&ast[1], &setup(&scope));
+    assert_eq!(g.nested_literals.len(), 1);
+    let m = cast!(ModuleDeclaration, ast[2]);
+    let h = compile_function(&m.children[0], &setup(&scope));
+    assert_eq!(h.nested_literals.len(), 1);
+
+    assert_eq!(run_capturing_echo(src), "ECHO: 3.5, 13");
+    expect_runs_compiled(src);
+}
+
+// `profile_time(label) expr` compiles: it yields expr's value and prints
+// the PROFILE line, label rules included.
+#[test]
+fn BytecodeCompiler__ProfileTimeExpressionRunsCompiled() {
+    let cases = [
+        ("x = profile_time(\"sum\") 1 > 0 ? 3 : 0;\necho(x);", "PROFILE: sum: \nECHO: 3"),
+        ("x = profile_time(label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"),
+        ("x = profile_time(7, label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"),
+        ("x = profile_time(7, label = undef) 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: 7: \nECHO: 4"),
+        ("x = profile_time() 1 > 0 ? 5 : 0;\necho(x);", "PROFILE: line 1 of <string>: \nECHO: 5"),
+        ("function f(a) = profile_time(\"f\") a > 0 ? a * 2 : 0;\necho(f(3));", "PROFILE: f: \nECHO: 6"),
+    ];
+    // The time varies: keep each PROFILE line up to its last ": ".
+    let strip_time = |line: &str| match line.strip_prefix("PROFILE: ") {
+        Some(_) => line[..line.rfind(": ").unwrap() + 2].to_string(),
+        None => line.to_string(),
+    };
+    let strip_times = |s: String| s.split('\n').map(strip_time).collect::<Vec<_>>().join("\n");
+    for (code, expected) in cases {
+        assert_eq!(strip_times(run_capturing_echo(code)), expected);
+        expect_runs_compiled(code);
+    }
+}
+
+// A builtin module's argument that makes a closure runs compiled, the
+// closure included: its captures come from the running frame's own slots,
+// and once called it finds them by name in its captured trail. Such an
+// argument (evaluated alone, through evalExprMaybeCompiled) used to be
+// refused for any closure site, so `levelset(function(x,y,z) ...)` and the
+// like ran interpreted.
+#[test]
+fn BytecodeCompiler__ClosuresInBuiltinArgumentsRunCompiled() {
+    // {statement, the volume it draws}: the value is read through render(),
+    // the engine through the statement's own debug stops (render() makes
+    // none inside itself).
+    let cases = [
+        ("cube((let(k = 3) function(x) x > 0 ? x * k : 0)(2));", "216"),
+        ("cube((function(x) x > 0 ? x + 1 : 0)(1));", "8"),
+        ("m(2);", "8"),
+        ("cube((let(k = 2) function(x) function(y) y > 0 ? x * y * k : 0)(1)(1));", "8"),
+    ];
+    let module = "module m(a) { cube((function(x) x > 0 ? x * a : 0)(1)); }\n";
+    for (stmt, volume) in cases {
+        assert_eq!(run_capturing_echo(&format!("{module}v = render() {{ {stmt} }};\necho(v.volume);")), format!("ECHO: {volume}"));
+        expect_runs_compiled(&format!("{module}{stmt}"));
+    }
+}
+
+// A call through a variable holding a BUILTIN module, and a call naming no
+// module at all: Op::CallModuleValue handles both itself.
+#[test]
+fn BytecodeCompiler__BuiltinModuleValuesAndUnknownModules() {
+    let prelude = "m = module cube;\n";
+    let cases = [
+        ("m(1 > 0 ? 2 : 0);", "ECHO: 8"),
+        ("nope(1 > 0 ? 2 : 0);", "WARNING: Ignoring unknown module 'nope' in file <string>, line 2\nECHO: 0"),
+    ];
+    for (stmt, expected) in cases {
+        assert_eq!(run_capturing_echo(&format!("{prelude}v = render() {{ {stmt} }};\necho(v.volume);")), expected);
+    }
+}
+
+// `function nope` / `module nope` naming nothing compile to a warning and
+// undef, where they once sent the whole containing chunk to the
+// interpreter.
+#[test]
+fn BytecodeCompiler__UnknownReferencesRunCompiled() {
+    let cases = [
+        ("function f(a) = a > 0 ? function nope : 0;\necho(f(1));",
+         "WARNING: Ignoring unknown function 'nope' in file <string>, line 1, from <string>, line 2\nTRACE: called by 'f' in file <string>, line 2\nECHO: undef"),
+        ("x = 1 > 0 ? module nope : 0;\necho(x);",
+         "WARNING: Ignoring unknown module 'nope' in file <string>, line 1\nECHO: undef"),
+    ];
+    for (code, expected) in cases {
+        assert_eq!(run_capturing_echo(code), expected);
+        expect_runs_compiled(code);
+    }
+}
+
+// evalChildren called directly, outside any resolveTree() pass (a host or
+// a test), runs compiled too: the call is a pass of its own (AdHocPass).
+// It used to run interpreted, the per-pass chunk caches being off limits.
+#[test]
+fn BytecodeCompiler__EvaluationOutsideAResolvePassRunsCompiled() {
+    let code = "a = 1 > 0 ? 2 : 3;\nb = [for (i = [0:1]) i > 0 ? a : 0];\necho(b);";
+    let (log, mut ev) = logged_ev();
+    let ast = parse_src(code);
+    let scope = build_scopes(&ast);
+    let ctx = EvalContext::make_root(&scope);
+    ev.eval_children(&ast, &ctx);
+    assert_eq!(log.all().concat(), "ECHO: [0, 2]");
+}

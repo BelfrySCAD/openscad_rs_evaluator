@@ -44,10 +44,6 @@ impl From<Option<ScopeId>> for CtxOverrides {
     }
 }
 
-thread_local! {
-    static NO_CHILDREN: Rc<NodeList> = Rc::new(vec![]);
-}
-
 impl EvalContext {
     /// The context of a run: OpenSCAD's own $-variables and nothing else.
     pub fn make_root(scope: &Scope) -> EvalContext {
@@ -58,7 +54,7 @@ impl EvalContext {
             let_: TrailView::make_root(),
             dyn_positions: TrailView::make_root(),
             color: None,
-            children_nodes: NO_CHILDREN.with(Rc::clone),
+            children_nodes: Rc::default(),
             children_caller_ctx: None,
             via_children: false,
         };
@@ -94,7 +90,7 @@ impl EvalContext {
             let_,
             dyn_positions: self.dyn_positions.open_child(true),
             color: o.color.or(self.color),
-            children_nodes: o.children_nodes.unwrap_or_else(|| NO_CHILDREN.with(Rc::clone)),
+            children_nodes: o.children_nodes.unwrap_or_default(),
             children_caller_ctx: o.children_caller_ctx,
             via_children: false,
         }
