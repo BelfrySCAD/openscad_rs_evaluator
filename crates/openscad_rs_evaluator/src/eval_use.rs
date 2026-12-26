@@ -3,10 +3,10 @@
 use crate::eval_error::{document_root, format_warning, loc_suffix_from, relative_to, set_document_root, EvalResult};
 use crate::reassign::{merge_reassignments, Reassignment};
 use crate::value::unescape_string_literal;
+use crate::walk::{walk, Next, Visit};
 use openscad_rs_parser::utf8_path::{absolute, lexically_normal};
 use openscad_rs_parser::*;
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,99 +31,11 @@ pub struct ResolvedUseScopes {
     pub root_scope: Scope,
 }
 
-enum Visit<'a> {
-    Node(&'a Node),
-    /// A block: the statements in it are one scope.
-    Block(&'a [NodeRef]),
-}
-type Visitor<'a> = dyn FnMut(Visit) -> ControlFlow<()> + 'a;
-
-fn walk_all<'a>(nodes: impl IntoIterator<Item = &'a NodeRef>, visit: &mut Visitor) -> ControlFlow<()> {
-    nodes.into_iter().try_for_each(|n| walk(n, visit))
-}
-fn walk_block(stmts: &[NodeRef], visit: &mut Visitor) -> ControlFlow<()> {
-    visit(Visit::Block(stmts))?;
-    walk_all(stmts, visit)
-}
-/// Visits `n` and everything under it, but not the names in it that are no expressions.
-fn walk(n: &Node, visit: &mut Visitor) -> ControlFlow<()> {
-    use NodeData as D;
-    fn values(list: &Assignments) -> impl Iterator<Item = &NodeRef> {
-        list.iter().map(|a| &a.expr)
-    }
-    fn defaults(list: &Parameters) -> impl Iterator<Item = &NodeRef> {
-        list.iter().filter_map(|p| p.default_value.as_ref())
-    }
-    visit(Visit::Node(n))?;
-    match &n.data {
-        D::CommentLine(_) | D::BlankLine | D::CommentSpan(_) | D::Identifier(_) | D::StringLiteral(_)
-        | D::NumberLiteral(_) | D::BooleanLiteral(_) | D::UndefinedLiteral | D::Reference(_) | D::FileStatement(_) => {
-            ControlFlow::Continue(())
-        }
-        D::RangeLiteral(n) => walk_all([&n.start, &n.step, &n.end], visit),
-        D::PositionalArgument(n) => walk(&n.expr, visit),
-        D::NamedArgument(n) => walk(&n.expr, visit),
-        D::ParameterDeclaration(n) => walk_all(&n.default_value, visit),
-        D::Assignment(n) => walk(&n.expr, visit),
-        D::CommentedExpr(n) => walk(&n.expr, visit),
-        D::LetOp(n) => walk_all(values(&n.assignments).chain([&n.body]), visit),
-        D::ArgsBody(n) => walk_all(n.arguments.iter().chain([&n.body]), visit),
-        D::FunctionLiteral(n) => walk_all(defaults(&n.parameters).chain([&n.body]), visit),
-        D::ModuleLiteral(n) => walk(n.decl.node(), visit),
-        D::UnaryOp(n) => walk(&n.expr, visit),
-        D::BinaryOp(n) => walk_all([&n.left, &n.right], visit),
-        D::TernaryOp(n) => walk_all([&n.condition, &n.true_expr, &n.false_expr], visit),
-        D::PrimaryCall(n) => walk_all([&n.left].into_iter().chain(&n.arguments), visit),
-        D::PrimaryIndex(n) => walk_all([&n.left, &n.index], visit),
-        D::PrimaryMember(n) => walk(&n.left, visit),
-        D::RenderExpression(n) => {
-            walk_all(&n.arguments, visit)?;
-            walk_block(&n.children, visit)
-        }
-        D::ListCompLet(n) => walk_all(values(&n.assignments).chain([&n.body]), visit),
-        D::ListCompEach(n) => walk(&n.body, visit),
-        D::ListCompCFor(n) => {
-            let head = values(&n.inits).chain([&n.condition]);
-            walk_all(head.chain(values(&n.incrs)).chain([&n.body]), visit)
-        }
-        D::ListCompIf(n) => walk_all([&n.condition, &n.true_expr], visit),
-        D::ListCompIfElse(n) => walk_all([&n.condition, &n.true_expr, &n.false_expr], visit),
-        D::ListComprehension(n) => walk_all(&n.elements, visit),
-        D::ModularCall(n) => {
-            walk_all(n.receiver.iter().chain(&n.arguments), visit)?;
-            walk_block(&n.children, visit)
-        }
-        D::ModularFor(n) => {
-            walk_all(values(&n.assignments), visit)?;
-            walk_block(&n.body, visit)
-        }
-        D::ModularArgs(n) => {
-            walk_all(&n.arguments, visit)?;
-            walk_block(&n.children, visit)
-        }
-        D::ModularIf(n) => {
-            walk(&n.condition, visit)?;
-            walk_block(&n.true_branch, visit)
-        }
-        D::ModularIfElse(n) => {
-            walk(&n.condition, visit)?;
-            walk_block(&n.true_branch, visit)?;
-            walk_block(&n.false_branch, visit)
-        }
-        D::Modifier(n) => walk(&n.child, visit),
-        D::ModuleDeclaration(n) => {
-            walk_all(defaults(&n.parameters), visit)?;
-            walk_block(&n.children, visit)
-        }
-        D::FunctionDeclaration(n) => walk_all(defaults(&n.parameters).chain([&n.expr]), visit),
-    }
-}
-
 /// Whether `n` has the identifier `name` anywhere in it.
-pub fn mentions_name(n: &Node, name: &str) -> bool {
+pub fn mentions_name(n: &NodeRef, name: &str) -> bool {
     walk(n, &mut |v| match v {
-        Visit::Node(n) if n.cast::<Identifier>().is_some_and(|i| i.name == *name) => ControlFlow::Break(()),
-        _ => ControlFlow::Continue(()),
+        Visit::Node(n) if n.cast::<Identifier>().is_some_and(|i| i.name == *name) => Next::Stop,
+        _ => Next::Into,
     })
     .is_break()
 }
@@ -175,7 +87,7 @@ fn merge_top_level(nodes: &[NodeRef], main_file: &str) -> (NodeList, Vec<String>
                     }
                 }
             }
-            ControlFlow::Continue(())
+            Next::Into
         });
         for r in &reassigned {
             lines.extend(reassignment_warning(r, &main).map(|text| (r.here.position.end_offset, text)));

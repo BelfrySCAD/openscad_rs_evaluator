@@ -33,6 +33,7 @@ pub mod user_calls;
 pub mod utf8;
 pub mod value;
 pub mod vm;
+pub mod walk;
 pub mod welded_union;
 
 const fn number(s: &str) -> u32 {
