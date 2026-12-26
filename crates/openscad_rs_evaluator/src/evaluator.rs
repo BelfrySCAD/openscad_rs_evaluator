@@ -699,11 +699,14 @@ impl Evaluator {
                 let (Some(cell), true) = (self.scopes.clone(), self.root_ctx.is_some()) else {
                     return Err(self.error("import: a library can only be imported while a script runs", node));
                 };
-                let failed = |e: Error| EvalError::new(e.to_string());
-                let mut nodes = get_program_from_file(path, false).map_err(failed)?.nodes;
+                let mut failed = |e: Error| match e {
+                    Error::Parse(_) => self.error(&format!("import: {e}"), node),
+                    e => EvalError::new(e.to_string()),
+                };
+                let mut nodes = get_program_from_file(path, false).map_err(&mut failed)?.nodes;
                 // The parser's own copy can sit in one place of the scope tree only.
                 if nodes.iter().any(|n| cell.borrow().get(n).is_some()) {
-                    nodes = get_ast_from_file(path, false, true).map_err(failed)?;
+                    nodes = get_ast_from_file(path, false, true).map_err(&mut failed)?;
                 }
                 let preloaded: Vec<_> = self.used_files.iter().chain(&self.libraries).cloned().collect();
                 let log = |line: &str| self.echo_line(line);
