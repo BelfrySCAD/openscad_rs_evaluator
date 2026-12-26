@@ -48,7 +48,6 @@ pub mod walk;
 pub mod welded_union;
 pub mod zip_stored;
 pub mod xkcd_colors;
-pub mod zip_stored;
 
 const fn number(s: &str) -> u32 {
     let (b, mut n, mut i) = (s.as_bytes(), 0, 0);

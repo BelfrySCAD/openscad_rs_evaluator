@@ -206,7 +206,7 @@ fn ProfilePaths__CumulativeTimeContainsChildrenEvenThroughRecursion() {
         // work() is called from inside a module that itself recurses, so
         // the two depths ADD -- kMaxUserCallDepth counts the whole native
         // stack, not one function's own levels.
-        "function work(n) = n <= 0 ? 0 : work(n - 1) + len([for (i = [0:200]) i]);\nmodule step(n) {\n    x = work(8);\n    cube(1);\n    if (n > 0) translate([0, 0, 2]) step(n - 1);\n}\nmodule outer( { step(6); }\nouter();\n");
+        "function work(n) = n <= 0 ? 0 : work(n - 1) + len([for (i = [0:200]) i]);\nmodule step(n) {\n    x = work(8);\n    cube(1);\n    if (n > 0) translate([0, 0, 2]) step(n - 1);\n}\nmodule outer() { step(6); }\nouter();\n");
     assert!(!(r.paths.is_empty()));
     assert!(r.paths[0].cumulative_time > 0.0);
 
@@ -326,7 +326,7 @@ fn Profiling__TwoCallsOnOneLineAreSeparateCallSites() {
 #[test]
 fn Profiling__ChildForwardedCallIsKindChildNotModule() {
     let r = profile_src(
-        "module recur(x) { cube(1); if (x < 3) recur(x + 1); }\nrecur(0);\nmodule wrap( { children(); }\nwrap() wrap() cube(1);\n");
+        "module recur(x) { cube(1); if (x < 3) recur(x + 1); }\nrecur(0);\nmodule wrap() { children(); }\nwrap() wrap() cube(1);\n");
 
     let (mut saw_recur, mut saw_child_wrap) = (false, false);
     for s in &r.call_sites {
