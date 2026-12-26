@@ -9,7 +9,11 @@ rustup target add wasm32-wasip1
 wasm/build.sh
 ```
 
-This writes `build-wasm/wasm/openscad_evaluator.js` and `.wasm` (about 11 MB).
+This writes `build-wasm/wasm/openscad_evaluator.js` and `.wasm` (about 11 MB), and builds the CLI:
+
+```sh
+node wasm/run_cli.mjs model.scad -o model.stl
+```
 
 ## Using it
 

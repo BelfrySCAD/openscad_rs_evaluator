@@ -40,3 +40,8 @@ jobs:
       - run: rustup target add wasm32-wasip1
       - run: wasm/build.sh
       - run: node --test --test-timeout=600000 wasm/test_api.mjs
+      - name: The CLI writes a model
+        run: |
+          printf 'difference() { cube(10, center=true); sphere(6.5); }\n' > probe.scad
+          node wasm/run_cli.mjs probe.scad -o probe.stl
+          test -s probe.stl

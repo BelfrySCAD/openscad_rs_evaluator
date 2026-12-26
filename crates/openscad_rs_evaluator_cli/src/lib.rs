@@ -14,18 +14,23 @@ use openscad_rs_parser::{get_ast_from_file, FunctionDeclaration, ModuleDeclarati
 use openscad_rs_parser::{ParameterDeclaration, Typed};
 use profile_report::{format_profile_report, ProfileReport};
 use std::cell::RefCell;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_family = "wasm")]
+pub fn terminal_input() -> Input {
+    lines_input(std::io::stdin().lock(), Rc::new(RefCell::new(std::io::stdout())))
+}
 /// Reads standard input, with line editing and a history where it is a terminal.
+#[cfg(not(target_family = "wasm"))]
 pub fn terminal_input() -> Input {
     let mut editor = None;
     Box::new(move |prompt| {
         let stdin = std::io::stdin();
-        if !stdin.is_terminal() {
+        if !std::io::IsTerminal::is_terminal(&stdin) {
             return read_line(&mut stdin.lock());
         }
         if editor.is_none() {
@@ -58,9 +63,10 @@ fn pause_on_interrupt(pause: &Arc<AtomicBool>) {
     static PAUSE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
     *PAUSE.lock().unwrap() = Some(pause.clone());
     // It fails where the handler is there already, which is as good.
+    #[cfg(not(target_family = "wasm"))]
     let _ = ctrlc::set_handler(|| {
         if let Some(pause) = &*PAUSE.lock().unwrap() {
-            pause.store(true, Ordering::Relaxed);
+            pause.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
 }

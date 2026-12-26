@@ -12,5 +12,8 @@ path = "src/main.rs"
 [dependencies]
 openscad_rs_parser = { path = "../openscad_rs_parser" }
 openscad_rs_evaluator = { path = "../openscad_rs_evaluator" }
+
+# Neither builds for the web, which has no terminal.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 ctrlc = "3"
 rustyline = { version = "19", default-features = false }
