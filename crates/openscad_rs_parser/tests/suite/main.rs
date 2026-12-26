@@ -5,6 +5,7 @@
 mod common;
 mod test_assignments;
 mod test_ast_generation;
+mod test_cli;
 mod test_comments_and_files;
 mod test_concurrent_parse;
 mod test_const_borrow;

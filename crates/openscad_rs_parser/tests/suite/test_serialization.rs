@@ -77,3 +77,87 @@ fn Serialization__YamlRoundTripComplex() {
 fn Serialization__YamlRoundTripStringEscaping() {
     expect_yaml_round_trip("x = \"hello: world, \\\"quoted\\\"\";");
 }
+
+/// Every kind of node that JSON keeps.
+const EVERYTHING: &str = r#"
+use <a.scad>
+// a comment
+
+/* a span */
+x = 1 + 2 - 3 * 4 / 5 % 6 ^ 7;
+b = [1 < 2, 1 <= 2, 1 > 2, 1 >= 2, 1 == 2, 1 != 2, !true && false || undef];
+c = [1 & 2, 1 | 2, ~1, 1 << 2, 1 >> 2, -x];
+d = x > 1 ? "a \"quote\", a \\ and: a #" : "";
+e = [0:2:10];
+f = let(a = 1) echo(a) assert(a) a;
+g = function (a, b = 2) a + b;
+h = g(1, b = 3) + e[0] + e.x;
+i = [for (i = [0:2]) if (i > 0) i, for (i = 0; i < 2; i = i + 1) if (i > 0) i else -i, let (a = 1) a, each [1, 2]];
+j = /* before */ 5 /* after */;
+function k(a, b = 1) = a;
+module l(a, b = 1) { children(); }
+l(1, b = 2) { cube(1); sphere(2); }
+for (i = [0:2]) cube(i);
+intersection_for (i = [0:2]) cube(3);
+let (a = 1) cube(a);
+echo("x") cube(1);
+assert(true) cube(1);
+if (x) cube(1);
+if (x) cube(1); else { cube(2); }
+!cube(1);
+#cube(1);
+%cube(1);
+*cube(1);
+"#;
+
+#[test]
+fn Serialization__EveryNodeComesBackFromJsonAndYaml() {
+    let ast = get_ast_from_string(EVERYTHING, true, "<string>").unwrap();
+    let json = ast_list_to_json(&ast, true);
+    for indent in [2, -1] {
+        let back = ast_from_json_string(&ast_to_json_string(&ast, true, indent)).unwrap();
+        assert_eq!(ast_list_to_json(&back, true), json);
+    }
+    // YAML loses the spaces around a comment's text, as the C++ parser's does.
+    let tight = EVERYTHING.replace("// ", "//").replace("/* ", "/*").replace(" */", "*/");
+    let ast = get_ast_from_string(tight, true, "<string>").unwrap();
+    let back = ast_from_yaml_string(&ast_to_yaml_string(&ast, true)).unwrap();
+    assert_eq!(ast_list_to_json(&back, true), ast_list_to_json(&ast, true));
+}
+
+#[test]
+fn Serialization__WithoutPositions() {
+    let back = ast_from_json_string(&ast_to_json_string(&parse_src("x = 1;"), false, 0)).unwrap();
+    assert_eq!((back[0].position.origin.as_str(), back[0].position.line), ("<unknown>", 0));
+    assert_eq!(back[0].to_string(), "x = 1");
+}
+
+#[test]
+fn Serialization__BadJsonIsAnError() {
+    let failed = |text: &str| ast_from_json_string(text).err().unwrap_or_else(|| panic!("{text}")).to_string();
+    assert_eq!(failed("{}"), "expected an array of nodes");
+    assert!(failed(r#"[{"name": 1}]"#).contains("_type"));
+    assert_eq!(failed(r#"[{"_type": "Identifier"}]"#), "key 'name' not found");
+    assert_eq!(failed(r#"[{"_type": "Identifier", "name": 1}]"#), "'name' must be a string");
+    assert_eq!(failed(r#"[{"_type": "UnaryMinusOp"}]"#), "missing node 'expr'");
+    let wrong = r#"{"_type": "UndefinedLiteral"}"#;
+    assert_eq!(failed(&format!(r#"[{{"_type": "UseStatement", "filepath": {wrong}}}]"#)), "wrong node type for 'filepath'");
+    assert_eq!(
+        failed(&format!(r#"[{{"_type": "LetOp", "assignments": [{wrong}], "body": {wrong}}}]"#)),
+        "wrong node type in 'assignments'"
+    );
+    failed("[");
+    failed("[] []");
+    assert!(ast_from_json_string("null").unwrap().is_empty());
+}
+
+#[test]
+fn Serialization__FormatG() {
+    // As C's printf("%.*g").
+    for (v, digits, text) in [
+        (0.1, 6, "0.1"), (100000.0, 6, "100000"), (1e6, 6, "1e+06"), (1.25e-5, 6, "1.25e-05"), (2.0 / 3.0, 3, "0.667"),
+        (f64::NAN, 6, "nan"), (f64::INFINITY, 6, "inf"), (f64::NEG_INFINITY, 6, "-inf"),
+    ] {
+        assert_eq!(format_g(v, digits), text);
+    }
+}

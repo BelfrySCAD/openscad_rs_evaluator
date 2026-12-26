@@ -76,3 +76,50 @@ fn SourceMap__ParseErrorAcrossSplicedFilesReportsCorrectOrigin() {
         _ => panic!("expected ParseError"),
     }
 }
+
+#[test]
+fn SourceMap__InsertsAtAnOffset() {
+    let origins = [("a", "one three"), ("b", "two ")];
+    let mut sm = create_source_map_from_origins(&origins, Some(&[0, 9])).unwrap();
+    assert_eq!(sm.get_combined_string(), "one threetwo ");
+    assert!(create_source_map_from_origins(&origins, Some(&[0])).is_err());
+}
+
+#[test]
+fn SourceMap__ReplacingTheMiddleOfALineSplitsIt() {
+    let mut sm = SourceMap::new();
+    sm.add_origin("a", "one XX three\nfour");
+    sm.add_origin("c", "\nend");
+    sm.add_origin_at("b", "two", Insert { at: Some(4), replace_length: 2, ..Default::default() });
+    let text = sm.get_combined_string().to_string();
+    assert_eq!(text, "one two three\nfour\nend");
+    let at = |word: &str| {
+        let p = sm.get_location(text.find(word).unwrap() as i32, None);
+        (p.origin.to_string(), p.line, p.column)
+    };
+    assert_eq!(at("one"), ("a".into(), 1, 1));
+    assert_eq!(at("two"), ("b".into(), 1, 1));
+    assert_eq!(at("three"), ("a".into(), 1, 8)); // where it stands in its own file
+    assert_eq!(at("four"), ("a".into(), 2, 1));
+    assert_eq!(at("end"), ("c".into(), 2, 1));
+    assert_eq!(sm.get_segments().len(), 4);
+    assert_eq!(sm.get_location(999, None).origin, "c"); // past the end
+    assert_eq!(SourceMap::new().get_location(0, None).line, Position::default().line);
+}
+
+#[test]
+fn SourceMap__IncludesInStringsAndCommentsAreText() {
+    let main = "s = \"include <lib.scad> \\\" \";\n// include <lib.scad>\n/* include <lib.scad> */\nmyinclude <lib.scad>\n";
+    let (_dir, _, mut sm) = spliced("NO", main);
+    assert_eq!(sm.get_combined_string(), main);
+}
+
+#[test]
+fn SourceMap__EndlessIncludesAreAnError() {
+    let dir = TempDir::new();
+    let path = dir.write("a.scad", "include <a.scad>\nx = 1;\n");
+    let mut sm = SourceMap::new();
+    sm.add_origin(&path, "include <a.scad>\n");
+    let failed = process_includes(&mut sm, &path, 5).unwrap_err().to_string();
+    assert!(failed.starts_with("Maximum iterations (5) exceeded"), "{failed}");
+}
