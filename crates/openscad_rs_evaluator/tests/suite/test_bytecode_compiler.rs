@@ -1769,6 +1769,6 @@ fn BytecodeCompiler__EvaluationOutsideAResolvePassRunsCompiled() {
     let ast = parse_src(code);
     let scope = build_scopes(&ast);
     let ctx = EvalContext::make_root(&scope);
-    ev.eval_children(&ast, &ctx);
+    ev.eval_children(&ast, &ctx).unwrap();
     assert_eq!(log.all().concat(), "ECHO: [0, 2]");
 }
