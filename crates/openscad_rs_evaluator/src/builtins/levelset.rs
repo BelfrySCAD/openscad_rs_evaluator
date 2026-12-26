@@ -386,9 +386,10 @@ fn read_input<'a>(ev: &mut Evaluator, params: &'a CsgParams, node: &NodeRef) -> 
     // $-variables.
     let function = literal.map(|(c, count)| {
         let scopes = ev.scopes.clone().expect("a run has scopes");
-        let id = c.scope.expect("a function literal has a scope");
-        let root = EvalContext::make_root(&Scope { table: scopes.borrow().clone(), id });
-        (c, count, EvalContext { scopes, ..root })
+        // A literal that captures nothing has no scope.
+        let root = EvalContext::make_root(&build_scopes(&[]));
+        let scope = c.scope;
+        (c, count, EvalContext { scope, scopes, ..root })
     });
     Ok(Input { field, function, lo, hi, band, edge })
 }

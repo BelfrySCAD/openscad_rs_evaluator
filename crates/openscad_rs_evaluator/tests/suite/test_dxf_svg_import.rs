@@ -281,8 +281,11 @@ fn SvgImport__StrayCharactersInATagDoNotHang() {
 // that loop. It is not an SVG, so it is an error -- but an error, not a hang.
 #[test]
 fn SvgImport__APdfNamedSvgErrorsInsteadOfHanging() {
-    let err = failure_of("really_a_pdf.svg", "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n\
-        << /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n%%EOF\n");
+    let err = failure_of(
+        "really_a_pdf.svg",
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n\
+        << /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n%%EOF\n",
+    );
     assert!(err.contains("ERROR: Error parsing file '"));
 }
 
@@ -318,9 +321,13 @@ fn SvgImport__PdfIsAnUnsupportedFileType() {
 
 #[test]
 fn SvgImport__PathWithGroupTransformIsTranslatedAndYFlipped() {
-    let e = import_file("group.svg", svg(r#"
+    let e = import_file(
+        "group.svg",
+        svg(r#"
         <g transform="translate(10,0)"><path d="M0,0 L4,0 L4,3 L0,3 Z"/></g>
-    "#), "");
+    "#),
+        "",
+    );
     assert_eq!(e.bodies.len(), 1);
     assert!(e.bodies[0].section.is_some());
     let bounds = e.bodies[0].flat().bounds();
@@ -362,7 +369,11 @@ fn SvgImport__EntityReferencesInAttributeValueDecodedWithoutCorruptingParse() {
     // bytes that would desync the following attributes' quote parsing --
     // if it did, the width/height attributes below would misparse and the
     // area would come out wrong (or parsing would throw).
-    let e = import_file("entities.svg", svg(r#"<rect id="a&amp;b&lt;c&gt;d&quot;e&apos;f" x="0" y="0" width="4" height="3"/>"#), "");
+    let e = import_file(
+        "entities.svg",
+        svg(r#"<rect id="a&amp;b&lt;c&gt;d&quot;e&apos;f" x="0" y="0" width="4" height="3"/>"#),
+        "",
+    );
     assert_eq!(e.bodies.len(), 1);
     assert!(e.bodies[0].section.is_some());
     assert_near!(e.bodies[0].flat().area(), 12.0, 1e-6);
@@ -374,14 +385,18 @@ fn SvgImport__CommentCdataPrologAndDoctypeAreSkipped() {
     // fixture: XML prolog (`<?xml...?>`), DOCTYPE (`<!DOCTYPE...>`), a
     // comment, and a CDATA section -- none of which should become a child
     // node or otherwise disturb finding the real <rect>.
-    let e = import_file("skips.svg", r#"<?xml version="1.0" encoding="UTF-8"?>
+    let e = import_file(
+        "skips.svg",
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg xmlns="http://www.w3.org/2000/svg">
 <!-- a comment -->
 <![CDATA[ignored data]]>
 <rect x="0" y="0" width="4" height="3"/>
 </svg>
-"#, "");
+"#,
+        "",
+    );
     assert_eq!(e.bodies.len(), 1);
     assert!(e.bodies[0].section.is_some());
     assert_near!(e.bodies[0].flat().area(), 12.0, 1e-6);
@@ -389,9 +404,13 @@ fn SvgImport__CommentCdataPrologAndDoctypeAreSkipped() {
 
 #[test]
 fn SvgImport__TransformMatrixIsApplied() {
-    let e = import_file("matrix.svg", svg(r#"
+    let e = import_file(
+        "matrix.svg",
+        svg(r#"
         <g transform="matrix(2,0,0,2,5,0)"><rect x="0" y="0" width="4" height="3"/></g>
-    "#), "");
+    "#),
+        "",
+    );
     assert!(e.bodies[0].section.is_some());
     assert_near!(e.bodies[0].flat().area(), 48.0, 1e-6); // 2x scale in both axes -> 4x area
     let bounds = e.bodies[0].flat().bounds();
@@ -401,18 +420,26 @@ fn SvgImport__TransformMatrixIsApplied() {
 
 #[test]
 fn SvgImport__TransformScaleWithSeparateXyIsApplied() {
-    let e = import_file("scale.svg", svg(r#"
+    let e = import_file(
+        "scale.svg",
+        svg(r#"
         <g transform="scale(2,3)"><rect x="0" y="0" width="4" height="3"/></g>
-    "#), "");
+    "#),
+        "",
+    );
     assert!(e.bodies[0].section.is_some());
     assert_near!(e.bodies[0].flat().area(), 72.0, 1e-6); // 2x * 3x -> 6x area
 }
 
 #[test]
 fn SvgImport__TransformRotateAboutOriginIsApplied() {
-    let e = import_file("rotate.svg", svg(r#"
+    let e = import_file(
+        "rotate.svg",
+        svg(r#"
         <g transform="rotate(90)"><rect x="0" y="0" width="4" height="3"/></g>
-    "#), "");
+    "#),
+        "",
+    );
     assert!(e.bodies[0].section.is_some());
     assert_near!(e.bodies[0].flat().area(), 12.0, 1e-6); // rotation preserves area
     let bounds = e.bodies[0].flat().bounds();
@@ -492,9 +519,13 @@ fn SvgImport__TransformNumberWithExponentIsParsed() {
     // parseNumberList's own scientific-notation branch (used while parsing
     // a transform="translate(...)" argument list), distinct from
     // tokenizePath's separate copy of the same logic for path `d` data.
-    let e = import_file("exponent_transform.svg", svg(r#"
+    let e = import_file(
+        "exponent_transform.svg",
+        svg(r#"
         <g transform="translate(1e1,0)"><rect x="0" y="0" width="4" height="3"/></g>
-    "#), "");
+    "#),
+        "",
+    );
     assert!(e.bodies[0].section.is_some());
     let bounds = e.bodies[0].flat().bounds();
     assert_near!(bounds.min.x, 10.0, 1e-6);
@@ -585,11 +616,11 @@ fn DxfDim__ReadsEachDimensionType() {
     let f = &format!("file=\"{path}\", layer=\"dims\"");
     assert_near!(dim_of(&format!("dxf_dim({f}, name=\"width\")")), 25.0, 1e-9);
     assert_near!(dim_of(&format!("dxf_dim({f}, name=\"height\")")), 40.0, 1e-9);
-    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"diag\")")), 5.0, 1e-9);   // aligned
-    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"rad\")")), 10.0, 1e-9);   // radius
-    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ord\")")), 9.0, 1e-9);    // ordinate y
-    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ordx\")")), 7.0, 1e-9);   // ordinate x
-    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ang\")")), 90.0, 1e-9);   // angular
+    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"diag\")")), 5.0, 1e-9); // aligned
+    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"rad\")")), 10.0, 1e-9); // radius
+    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ord\")")), 9.0, 1e-9); // ordinate y
+    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ordx\")")), 7.0, 1e-9); // ordinate x
+    assert_near!(dim_of(&format!("dxf_dim({f}, name=\"ang\")")), 90.0, 1e-9); // angular
     std::fs::remove_file(path).unwrap();
 }
 
@@ -811,22 +842,82 @@ fn SvgFilter__IdAndClassTogetherMatchEither() {
 fn SvgPlacement__MatchesTheReference() {
     // (attributes of the page, content, center, bounds)
     let cases = [
-        (r#"width="100" height="100" viewBox="0 0 100 100""#, r#"<rect x="0" y="0" width="10" height="10"/><rect x="20" y="50" width="30" height="5"/>"#, false, [0.0, 15.875, 17.639, 35.278]),
-        (r#"width="100" height="100" viewBox="0 0 100 100""#, r#"<rect x="0" y="0" width="10" height="10"/><rect x="20" y="50" width="30" height="5"/>"#, true, [-8.819, -9.701, 8.819, 9.701]),
-        (r#"width="50mm" height="20mm" viewBox="10 5 200 40""#, r#"<rect x="10" y="5" width="20" height="10"/><rect x="92" y="17" width="16" height="16"/>"#, false, [0.0, 5.5, 24.5, 12.5]),
-        (r#"width="4in" height="2in" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, false, [50.8, 0.0, 101.6, 50.8]),
-        (r#"width="4in" height="2in" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, true, [-25.4, -25.4, 25.4, 25.4]),
-        (r#"width="300px" height="150px""#, r#"<rect x="10" y="10" width="30" height="20"/>"#, false, [10.0, 9.688, 40.0, 29.688]),
-        (r#"viewBox="0 0 200 100""#, r#"<rect x="0" y="0" width="200" height="100"/>"#, false, [0.0, 0.0, 70.556, 35.278]),
-        (r#"viewBox="0 0 200 100""#, r#"<rect x="0" y="0" width="200" height="100"/>"#, true, [-35.278, -17.639, 35.278, 17.639]),
+        (
+            r#"width="100" height="100" viewBox="0 0 100 100""#,
+            r#"<rect x="0" y="0" width="10" height="10"/><rect x="20" y="50" width="30" height="5"/>"#,
+            false,
+            [0.0, 15.875, 17.639, 35.278],
+        ),
+        (
+            r#"width="100" height="100" viewBox="0 0 100 100""#,
+            r#"<rect x="0" y="0" width="10" height="10"/><rect x="20" y="50" width="30" height="5"/>"#,
+            true,
+            [-8.819, -9.701, 8.819, 9.701],
+        ),
+        (
+            r#"width="50mm" height="20mm" viewBox="10 5 200 40""#,
+            r#"<rect x="10" y="5" width="20" height="10"/><rect x="92" y="17" width="16" height="16"/>"#,
+            false,
+            [0.0, 5.5, 24.5, 12.5],
+        ),
+        (
+            r#"width="4in" height="2in" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            false,
+            [50.8, 0.0, 101.6, 50.8],
+        ),
+        (
+            r#"width="4in" height="2in" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            true,
+            [-25.4, -25.4, 25.4, 25.4],
+        ),
+        (
+            r#"width="300px" height="150px""#,
+            r#"<rect x="10" y="10" width="30" height="20"/>"#,
+            false,
+            [10.0, 9.688, 40.0, 29.688],
+        ),
+        (
+            r#"viewBox="0 0 200 100""#,
+            r#"<rect x="0" y="0" width="200" height="100"/>"#,
+            false,
+            [0.0, 0.0, 70.556, 35.278],
+        ),
+        (
+            r#"viewBox="0 0 200 100""#,
+            r#"<rect x="0" y="0" width="200" height="100"/>"#,
+            true,
+            [-35.278, -17.639, 35.278, 17.639],
+        ),
         // A percentage is of the viewBox at the import dpi; em and ex are
         // the viewBox size whatever the number; an unknown unit is no
         // length at all, so the viewBox size (at 72 dpi) stands in.
-        (r#"width="50%" height="50%" viewBox="0 0 100 100""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, false, [0.0, 0.0, 17.639, 17.639]),
-        (r#"width="3em" height="3ex" viewBox="0 0 100 100""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, false, [0.0, 0.0, 100.0, 100.0]),
-        (r#"width="10furlongs" height="100mm" viewBox="0 0 100 100""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, false, [0.0, 32.361, 35.278, 67.639]),
+        (
+            r#"width="50%" height="50%" viewBox="0 0 100 100""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            false,
+            [0.0, 0.0, 17.639, 17.639],
+        ),
+        (
+            r#"width="3em" height="3ex" viewBox="0 0 100 100""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            false,
+            [0.0, 0.0, 100.0, 100.0],
+        ),
+        (
+            r#"width="10furlongs" height="100mm" viewBox="0 0 100 100""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            false,
+            [0.0, 32.361, 35.278, 67.639],
+        ),
         // A malformed preserveAspectRatio is the default, xMidYMid meet.
-        (r#"width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMinYMin bogus""#, r#"<rect x="0" y="0" width="100" height="100"/>"#, false, [50.0, 0.0, 150.0, 100.0]),
+        (
+            r#"width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMinYMin bogus""#,
+            r#"<rect x="0" y="0" width="100" height="100"/>"#,
+            false,
+            [50.0, 0.0, 150.0, 100.0],
+        ),
     ];
     for (attributes, body, center, bounds) in cases {
         let (lo, hi) = bounds_of(&format!("{SVG} {attributes}>{body}</svg>"), 72.0, center);
@@ -883,52 +974,139 @@ fn SvgParity__MatchesTheReference() {
     // (name, content, arguments, area, corners, bounds)
     let cases = [
         // Separate elements union; one path's overlapping subpaths cancel.
-        ("union", r#"<rect x="10" y="10" width="20" height="20"/><rect x="20" y="20" width="20" height="20"/>"#, "",
-         700.0, 8, [10.0, 60.0, 40.0, 90.0]),
+        (
+            "union",
+            r#"<rect x="10" y="10" width="20" height="20"/><rect x="20" y="20" width="20" height="20"/>"#,
+            "",
+            700.0,
+            8,
+            [10.0, 60.0, 40.0, 90.0],
+        ),
         ("xor", r#"<path d="M10 10 h20 v20 h-20 z M 20 20 h20 v20 h-20 z"/>"#, "", 600.0, 12, [10.0, 60.0, 40.0, 90.0]),
         // A child's transform applies before its parent's.
-        ("nested",
-         r#"<g transform="translate(10,5) scale(2,1)"><g transform="rotate(30, 5, 5)"><rect x="0" y="0" width="10" height="5"/></g></g>"#,
-         "", 100.0, 4, [11.3397, 87.5, 33.6603, 96.8301]),
-        ("display",
-         concat!(r#"<g style="display:none"><rect x="0" y="0" width="10" height="10"/></g><rect display="none" x="40" y="0" width="10" height="10"/>"#, r#"<rect style="display : none" x="60" y="0" width="10" height="10"/><rect x="80" y="0" width="10" height="10"/>"#),
-         "", 100.0, 4, [80.0, 90.0, 90.0, 100.0]),
+        (
+            "nested",
+            concat!(
+                r#"<g transform="translate(10,5) scale(2,1)"><g transform="rotate(30, 5, 5)">"#,
+                r#"<rect x="0" y="0" width="10" height="5"/></g></g>"#
+            ),
+            "",
+            100.0,
+            4,
+            [11.3397, 87.5, 33.6603, 96.8301],
+        ),
+        (
+            "display",
+            concat!(
+                r#"<g style="display:none"><rect x="0" y="0" width="10" height="10"/></g>"#,
+                r#"<rect display="none" x="40" y="0" width="10" height="10"/>"#,
+                r#"<rect style="display : none" x="60" y="0" width="10" height="10"/>"#,
+                r#"<rect x="80" y="0" width="10" height="10"/>"#
+            ),
+            "",
+            100.0,
+            4,
+            [80.0, 90.0, 90.0, 100.0],
+        ),
         // Only a <defs> shape can be used; x/y apply after its own transform.
-        ("use",
-         concat!(r#"<defs><g id="gg" transform="translate(5,0)"><rect x="0" y="0" width="10" height="10"/></g></defs>"#, r##"<use xlink:href="#gg" x="50" y="20"/><rect id="r" x="0" y="0" width="5" height="5"/><use xlink:href="#r" x="20" y="20"/>"##),
-         "", 125.0, 8, [0.0, 70.0, 65.0, 100.0]),
+        (
+            "use",
+            concat!(
+                r#"<defs><g id="gg" transform="translate(5,0)"><rect x="0" y="0" width="10" height="10"/></g>"#,
+                r#"</defs>"#,
+                r##"<use xlink:href="#gg" x="50" y="20"/><rect id="r" x="0" y="0" width="5" height="5"/>"##,
+                r##"<use xlink:href="#r" x="20" y="20"/>"##
+            ),
+            "",
+            125.0,
+            8,
+            [0.0, 70.0, 65.0, 100.0],
+        ),
         ("layer", LAYERS, r#", layer="outer""#, 100.0, 4, [0.0, 90.0, 10.0, 100.0]),
         // An id selects even under a hidden layer; the layer restricts it.
         ("layer_id", LAYERS, r#", id="b", layer="outer""#, 50.0, 4, [20.0, 95.0, 30.0, 100.0]),
         // Lines are strokes: width, caps and joins.
-        ("stroke",
-         concat!(r#"<line x1="10" y1="10" x2="30" y2="10" style="stroke-width:4;stroke-linecap:square"/>"#, r#"<polyline points="50,10 70,10 70,30" stroke-width="2" stroke-linejoin="round"/>"#),
-         "", 175.783, 23, [8.0, 70.0, 71.0, 92.0]),
+        (
+            "stroke",
+            concat!(
+                r#"<line x1="10" y1="10" x2="30" y2="10" style="stroke-width:4;stroke-linecap:square"/>"#,
+                r#"<polyline points="50,10 70,10 70,30" stroke-width="2" stroke-linejoin="round"/>"#
+            ),
+            "",
+            175.783,
+            23,
+            [8.0, 70.0, 71.0, 92.0],
+        ),
         // An open subpath is stroked -- unless the path closed one before it.
-        ("open_path", r#"<path d="M10 10 L 30 10 L 30 30"/><path d="M50 10 L 70 10 L 70 30 Z M 80 10 L 90 10"/>"#, "",
-         240.0, 9, [10.0, 70.0, 70.0, 90.5]),
+        (
+            "open_path",
+            r#"<path d="M10 10 L 30 10 L 30 30"/><path d="M50 10 L 70 10 L 70 30 Z M 80 10 L 90 10"/>"#,
+            "",
+            240.0,
+            9,
+            [10.0, 70.0, 70.0, 90.5],
+        ),
         // Curves split by $fn/$fa/$fs: circles at least 40, beziers 20.
         ("circle", r#"<circle cx="50" cy="50" r="10"/>"#, "", 312.871, 40, [40.0, 40.0, 60.0, 60.0]),
         ("circle_fn", r#"<circle cx="50" cy="50" r="10"/>"#, ", $fn=50", 313.334, 50, [40.0197, 40.0, 59.9803, 60.0]),
         ("cubic", r#"<path d="M 10 10 C 20 0 40 0 50 10 Z"/>"#, "", 209.375, 21, [10.0, 90.0, 50.0, 97.5]),
         ("cubic_fn", r#"<path d="M 10 10 C 20 0 40 0 50 10 Z"/>"#, ", $fn=50", 209.9, 51, [10.0, 90.0, 50.0, 97.5]),
-        ("arc_fa", r#"<path d="M 10 50 A 20 20 0 0 1 50 50 Z"/>"#, ", $fa=1, $fs=0.1", 628.287, 181, [10.0, 50.0, 50.0, 70.0]),
-        ("rounded_rect", r#"<rect x="10" y="10" width="40" height="20" rx="5"/>"#, "", 778.141, 40, [10.0, 70.0, 50.0, 90.0]),
+        (
+            "arc_fa",
+            r#"<path d="M 10 50 A 20 20 0 0 1 50 50 Z"/>"#,
+            ", $fa=1, $fs=0.1",
+            628.287,
+            181,
+            [10.0, 50.0, 50.0, 70.0],
+        ),
+        (
+            "rounded_rect",
+            r#"<rect x="10" y="10" width="40" height="20" rx="5"/>"#,
+            "",
+            778.141,
+            40,
+            [10.0, 70.0, 50.0, 90.0],
+        ),
         // <svg:rect> is not a rect; <symbol> and <a> are see-through, and
         // <a>'s transform is ignored.
-        ("tags",
-         concat!(r#"<rect x="0" y="0" width="10" height="10"/><svg:rect x="20" y="0" width="10" height="10"/>"#, r#"<symbol><rect x="40" y="0" width="10" height="10"/></symbol><a transform="translate(50,50)"><rect x="60" y="0" width="10" height="10"/></a>"#),
-         "", 300.0, 12, [0.0, 90.0, 70.0, 100.0]),
+        (
+            "tags",
+            concat!(
+                r#"<rect x="0" y="0" width="10" height="10"/><svg:rect x="20" y="0" width="10" height="10"/>"#,
+                r#"<symbol><rect x="40" y="0" width="10" height="10"/></symbol><a transform="translate(50,50)">"#,
+                r#"<rect x="60" y="0" width="10" height="10"/></a>"#
+            ),
+            "",
+            300.0,
+            12,
+            [0.0, 90.0, 70.0, 100.0],
+        ),
         // Character references, decimal and hex, decode before the path
         // data is read: both of these are spaces.
         ("charref", r#"<path d="M10&#32;10 h20&#x20;v20 h-20 z"/>"#, "", 400.0, 4, [10.0, 70.0, 30.0, 90.0]),
         // ... and to UTF-8 of every length, which an id= filter then matches.
-        ("charref_utf8",
-         r#"<rect id="caf&#233;&#x4E2D;&#x1F600;" x="0" y="0" width="10" height="10"/><rect x="50" y="50" width="5" height="5"/>"#,
-         ", id=\"caf\u{e9}\u{4e2d}\u{1f600}\"", 100.0, 4, [0.0, 90.0, 10.0, 100.0]),
-        ("skew",
-         r#"<rect transform="skewX(45)" x="0" y="0" width="10" height="10"/><rect transform="skewY(45)" x="50" y="0" width="10" height="10"/>"#,
-         "", 200.0, 8, [0.0, 30.0, 60.0, 100.0]),
+        (
+            "charref_utf8",
+            concat!(
+                r#"<rect id="caf&#233;&#x4E2D;&#x1F600;" x="0" y="0" width="10" height="10"/>"#,
+                r#"<rect x="50" y="50" width="5" height="5"/>"#
+            ),
+            ", id=\"caf\u{e9}\u{4e2d}\u{1f600}\"",
+            100.0,
+            4,
+            [0.0, 90.0, 10.0, 100.0],
+        ),
+        (
+            "skew",
+            concat!(
+                r#"<rect transform="skewX(45)" x="0" y="0" width="10" height="10"/>"#,
+                r#"<rect transform="skewY(45)" x="50" y="0" width="10" height="10"/>"#
+            ),
+            "",
+            200.0,
+            8,
+            [0.0, 30.0, 60.0, 100.0],
+        ),
         // "0.5.5" is two numbers; "200e" waits for its exponent, a '-' and all.
         ("dots", r#"<path d="M0.5.5 h10 v10 h-10 z"/>"#, "", 100.0, 4, [0.5, 89.5, 10.5, 99.5]),
         ("exponent", r#"<path d="M10 10 h200e-1 v20 h-200e-1 z"/>"#, "", 400.0, 4, [10.0, 70.0, 30.0, 90.0]),
@@ -937,12 +1115,35 @@ fn SvgParity__MatchesTheReference() {
         ("rel_s", r#"<path d="M10 10 s 30 -10 40 0 z"/>"#, "", 119.501, 21, [10.0, 90.0, 50.0, 94.4363]),
         ("rel_q", r#"<path d="M10 10 q 20 -10 40 0 z"/>"#, "", 133.0, 21, [10.0, 90.0, 50.0, 95.0]),
         // An open subpath ended by a moveto is stroked there.
-        ("open_then_move", r#"<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60 Z"/>"#, "", 70.0, 7, [10.0, 40.0, 60.0, 90.5]),
-        ("open_then_move_last", r#"<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60"/>"#, "", 40.0, 10, [10.0, 40.0, 60.5, 90.5]),
+        (
+            "open_then_move",
+            r#"<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60 Z"/>"#,
+            "",
+            70.0,
+            7,
+            [10.0, 40.0, 60.0, 90.5],
+        ),
+        (
+            "open_then_move_last",
+            r#"<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60"/>"#,
+            "",
+            40.0,
+            10,
+            [10.0, 40.0, 60.5, 90.5],
+        ),
         // A shape inside a shape is drawn, without the outer one's transform.
-        ("shape_in_shape",
-         r#"<g transform="translate(20,0)"><rect transform="translate(5,0)" x="0" y="0" width="10" height="10"><rect x="50" y="50" width="5" height="5"/></rect></g>"#,
-         "", 125.0, 8, [25.0, 45.0, 75.0, 100.0]),
+        (
+            "shape_in_shape",
+            concat!(
+                r#"<g transform="translate(20,0)">"#,
+                r#"<rect transform="translate(5,0)" x="0" y="0" width="10" height="10">"#,
+                r#"<rect x="50" y="50" width="5" height="5"/></rect></g>"#
+            ),
+            "",
+            125.0,
+            8,
+            [25.0, 45.0, 75.0, 100.0],
+        ),
     ];
     for (name, body, args, area, vertices, bounds) in cases {
         let e = parity_import(name, body, args);

@@ -8,6 +8,7 @@ use manifold_rust::csg_tree::{CsgLeafNode, CsgNode as LazyNode};
 pub use manifold_rust::linalg::{cross, dot, length, mat3x4_to_mat4, mat4_to_mat3x4, Mat2x3, Mat3x4, Vec2, Vec3};
 use manifold_rust::linalg::length_2;
 use manifold_rust::manifold::Manifold;
+use manifold_rust::properties::Property;
 pub use manifold_rust::types::{Error as MeshError, MeshGL, MeshGL64, OpType, Polygons, Rect, SimplePolygon};
 pub use manifold_rust::types::Box as Box3;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -98,6 +99,11 @@ impl Solid {
             return Solid::lazy(Lazy::Moved(of.clone(), compose(*m, *first)));
         }
         Solid::lazy(Lazy::Moved(self.clone(), *m))
+    }
+
+    /// Negative for a solid that is inside out. That of `Manifold` has no sign.
+    pub fn volume(&self) -> f64 {
+        self.as_impl().get_property(Property::Volume)
     }
 
     fn is_built(&self) -> bool {

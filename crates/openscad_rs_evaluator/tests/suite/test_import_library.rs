@@ -58,9 +58,11 @@ module usesCube() cube(1);
 fn ImportLibrary__ShapeAndExplicitForms() {
     let dir = Dir::new();
     let lib = dir.write("lib.scad", LIB);
-    let r = run(&format!("lib = import(\"{lib}\");\necho(lib._type, lib.val);\necho(lib.fn.box(3), \
+    let r = run(&format!(
+        "lib = import(\"{lib}\");\necho(lib._type, lib.val);\necho(lib.fn.box(3), \
         is_function(lib.fn.box), is_module(lib.mod.box), is_function(lib.mod.box));\necho([for (k = lib.fn) k], [for \
-        (k = lib.mod) k]);\n"));
+        (k = lib.mod) k]);\n"
+    ));
     let out = &r.out;
     assert!(out.contains("ECHO: \"lib\", { UP : [0, 0, 1], r : "));
     assert!(out.contains(", cube : 99 }"));
@@ -72,8 +74,10 @@ fn ImportLibrary__ShapeAndExplicitForms() {
 fn ImportLibrary__PrivatesAndDollarNames() {
     let dir = Dir::new();
     let lib = dir.write("lib.scad", LIB);
-    let r = run(&format!("a = import(\"{lib}\"); b = import(\"{lib}\", privates=true);\n\
-        echo(is_undef(a.val._hidden), b.val._hidden, b.fn._priv(), is_undef(b.val[\"$special\"]));\n"));
+    let r = run(&format!(
+        "a = import(\"{lib}\"); b = import(\"{lib}\", privates=true);\n\
+        echo(is_undef(a.val._hidden), b.val._hidden, b.fn._priv(), is_undef(b.val[\"$special\"]));\n"
+    ));
     assert!(r.out.contains("ECHO: true, 5, 1, true"));
 }
 
@@ -81,8 +85,10 @@ fn ImportLibrary__PrivatesAndDollarNames() {
 fn ImportLibrary__GlobalsOnceAndSharedScope() {
     let dir = Dir::new();
     let lib = dir.write("lib.scad", LIB);
-    let r = run(&format!("use <{lib}>\na = import(\"{lib}\"); b = import(\"{lib}\");\necho(a == b, a.val.r \
-        == b.val.r, a.fn.getr() == a.val.r, getr() == a.val.r);\n"));
+    let r = run(&format!(
+        "use <{lib}>\na = import(\"{lib}\"); b = import(\"{lib}\");\necho(a == b, a.val.r \
+        == b.val.r, a.fn.getr() == a.val.r, getr() == a.val.r);\n"
+    ));
     assert!(r.out.contains("ECHO: true, true, true, true"));
 }
 
@@ -106,8 +112,10 @@ fn ImportLibrary__TheCallersVariablesNeverHideTheLibrarys() {
 fn ImportLibrary__RenderModuleMeasuresALibraryModule() {
     let dir = Dir::new();
     let lib = dir.write("measured.scad", "wall = 2;\nmodule _slab(s) cube([s, s, wall]);\nmodule plate(s) _slab(s);\n");
-    let r = run(&format!("b = import(\"{lib}\"); wall = 9;\necho(render_module(b.mod.plate, 5).volume, \
-        render_module(b.mod.plate, s=1).volume);"));
+    let r = run(&format!(
+        "b = import(\"{lib}\"); wall = 9;\necho(render_module(b.mod.plate, 5).volume, \
+        render_module(b.mod.plate, s=1).volume);"
+    ));
     assert_eq!(r.out, "ECHO: 50, 2\n");
     assert!(r.bodies.is_empty());
 }
@@ -115,15 +123,20 @@ fn ImportLibrary__RenderModuleMeasuresALibraryModule() {
 #[test]
 fn ImportLibrary__NoLeakageEitherWay() {
     let dir = Dir::new();
-    let lib = dir.write("lib.scad", r#"
+    let lib = dir.write(
+        "lib.scad",
+        r#"
 k = 1;
 function readsK() = k;
 function readsCallerOnly() = callerOnly;
 module drawsCube() cube(2);
-"#);
-    let r = run(&format!("module cube(s) sphere(s);\nk = 100; callerOnly = 7;\nlib = import(\"{lib}\");\n\
+"#,
+    );
+    let r = run(&format!(
+        "module cube(s) sphere(s);\nk = 100; callerOnly = 7;\nlib = import(\"{lib}\");\n\
         echo(lib.fn.readsK(), is_undef(lib.fn.readsCallerOnly()));\necho(is_undef(readsK));\nm = lib.mod.drawsCube; \
-        m();\n"));
+        m();\n"
+    ));
     let out = &r.out;
     assert!(out.contains("ECHO: 1, true"));
     assert_eq!(r.bodies.len(), 1);
@@ -161,8 +174,10 @@ fn ImportLibrary__ASyntaxErrorIsAnImportError() {
 fn LibraryShortcuts__PositionPicksTheNamespace() {
     let dir = Dir::new();
     let lib = dir.write("lib.scad", LIB);
-    let r = run(&format!("lib = import(\"{lib}\");\necho(lib.box(3), lib.UP, lib[\"UP\"]);\nlib.box(2);\n\
-        lib.mod.box(1);\n"));
+    let r = run(&format!(
+        "lib = import(\"{lib}\");\necho(lib.box(3), lib.UP, lib[\"UP\"]);\nlib.box(2);\n\
+        lib.mod.box(1);\n"
+    ));
     assert!(r.out.contains("ECHO: 6, [0, 0, 1], undef"));
     assert_eq!(r.bodies.len(), 2);
 }
@@ -171,8 +186,10 @@ fn LibraryShortcuts__PositionPicksTheNamespace() {
 fn LibraryShortcuts__OwnKeysComeFirst() {
     let dir = Dir::new();
     let lib = dir.write("lib.scad", LIB);
-    let r = run(&format!("lib0 = import(\"{lib}\");\nlib = object(lib0, box=function(x) -x, UP=\"own\", \
-        shape=module() {{ sphere(1); }});\necho(lib.box(3), lib.UP, lib.fn.box(3));\nlib.box(2);\nlib.shape();\n"));
+    let r = run(&format!(
+        "lib0 = import(\"{lib}\");\nlib = object(lib0, box=function(x) -x, UP=\"own\", \
+        shape=module() {{ sphere(1); }});\necho(lib.box(3), lib.UP, lib.fn.box(3));\nlib.box(2);\nlib.shape();\n"
+    ));
     assert!(r.out.contains("ECHO: -3, \"own\", 6"));
     // The own `box` is a function, so the statement call still finds lib.mod.box.
     assert_eq!(r.bodies.len(), 2);
@@ -217,8 +234,10 @@ fn LibraryShortcuts__ReceiverFromAParameterAndALoop() {
 
 #[test]
 fn Self__FunctionalUpdateChains() {
-    let out = echoes("o = object(_type=\"incr\", x=0, incr=function(y=1) object(self, x=self.x+y));\no2 = o.incr(); \
-        o3 = o.incr().incr(); o4 = o3.incr(10);\necho(o2.x, o3.x, o4.x, o4._type);\n");
+    let out = echoes(
+        "o = object(_type=\"incr\", x=0, incr=function(y=1) object(self, x=self.x+y));\no2 = o.incr(); \
+        o3 = o.incr().incr(); o4 = o3.incr(10);\necho(o2.x, o3.x, o4.x, o4._type);\n",
+    );
     assert!(out.contains("ECHO: 1, 2, 12, \"incr\""));
 }
 
@@ -245,29 +264,37 @@ fn Self__ABoundMethodStaysBound() {
 #[test]
 fn Self__BracketsAreRaw() {
     let out = echoes("c = object(r=2, area=function() self.r*self.r);\nf = c[\"area\"];\necho(is_undef(f()));\n");
-    assert!(out.contains("Ignoring unknown variable \"self\": a function or module literal has self only when read \
-        from an object"));
+    assert!(out.contains(
+        "Ignoring unknown variable \"self\": a function or module literal has self only when read \
+        from an object"
+    ));
     assert!(out.contains("ECHO: true"));
 }
 
 #[test]
 fn Self__Equality() {
-    let out = echoes("c = object(r=2, area=function() self.r, plain=function() 1);\nd = object(c);\necho(c.area == \
-        c.area, c.area == d.area, c.plain == d.plain, c.plain == c[\"plain\"], c.area == c[\"area\"]);\n");
+    let out = echoes(
+        "c = object(r=2, area=function() self.r, plain=function() 1);\nd = object(c);\necho(c.area == \
+        c.area, c.area == d.area, c.plain == d.plain, c.plain == c[\"plain\"], c.area == c[\"area\"]);\n",
+    );
     assert!(out.contains("ECHO: true, false, true, true, false"));
 }
 
 #[test]
 fn Self__TheReceiverIsTheObjectReadFrom() {
-    let out = echoes("lib = object(tag=\"outer\", val=object(tag=\"inner\", who=function() self.tag));\n\
-        echo(lib.who(), lib.val.who());\n");
+    let out = echoes(
+        "lib = object(tag=\"outer\", val=object(tag=\"inner\", who=function() self.tag));\n\
+        echo(lib.who(), lib.val.who());\n",
+    );
     assert!(out.contains("ECHO: \"outer\", \"inner\""));
 }
 
 #[test]
 fn Self__NestedLiteralsCaptureLexically() {
-    let out = echoes("c = object(r=2, adder=function() function(y) self.r + y);\nother = object(r=100, \
-        f=c.adder());\necho(c.adder()(1), other.f(1));\n");
+    let out = echoes(
+        "c = object(r=2, adder=function() function(y) self.r + y);\nother = object(r=100, \
+        f=c.adder());\necho(c.adder()(1), other.f(1));\n",
+    );
     assert!(out.contains("ECHO: 3, 3"));
 }
 
@@ -282,8 +309,10 @@ fn Self__ChildrenSeeTheCallersSelf() {
 
 #[test]
 fn Self__ALocalNamedSelfShadowsIt() {
-    let out = echoes("c = object(r=2, f=function(self) self, g=function() let(self = 7) self);\necho(c.f(5), \
-        c.g());\n");
+    let out = echoes(
+        "c = object(r=2, f=function(self) self, g=function() let(self = 7) self);\necho(c.f(5), \
+        c.g());\n",
+    );
     assert!(out.contains("ECHO: 5, 7"));
 }
 
@@ -295,8 +324,10 @@ fn Self__RecursionThroughSelf() {
 
 #[test]
 fn Self__NamedDeclarationsAndPlainLiteralsAreUnchanged() {
-    let out = echoes("function f() = 1;\ng = function(x) x;\no = object(f=function_ref(\"f\"), g=g);\necho(o.f == \
-        function_ref(\"f\"), o.g == g, is_function(o.g));\n");
+    let out = echoes(
+        "function f() = 1;\ng = function(x) x;\no = object(f=function_ref(\"f\"), g=g);\necho(o.f == \
+        function_ref(\"f\"), o.g == g, is_function(o.g));\n",
+    );
     assert!(out.contains("ECHO: true, true, true"));
 }
 
@@ -329,13 +360,18 @@ fn ImportLibrary__FoundInTheLibrariesFolder() {
 #[test]
 fn ImportLibrary__DollarDefaultsFromTheLibrarysTopLevel() {
     let dir = Dir::new();
-    let lib = dir.write("lib.scad", r#"
+    let lib = dir.write(
+        "lib.scad",
+        r#"
 $mode = "lib default";
 function mode() = $mode;
 module show() echo($mode);
-"#);
-    let out = echoes(&format!("lib = import(\"{lib}\");\necho(lib.mode(), let($mode = \"caller\") lib.mode());\n\
-        lib.show();\necho(is_undef($mode));\n"));
+"#,
+    );
+    let out = echoes(&format!(
+        "lib = import(\"{lib}\");\necho(lib.mode(), let($mode = \"caller\") lib.mode());\n\
+        lib.show();\necho(is_undef($mode));\n"
+    ));
     assert!(out.contains("ECHO: \"lib default\", \"caller\""));
     assert!(out.contains("ECHO: \"lib default\"\n"));
     assert!(out.contains("ECHO: true"));
@@ -350,7 +386,8 @@ fn ImportLibrary__SharedIncludesKeepTheMainFilesScope() {
     // main's own copy of those nodes into the library's scope.
     let common = dir.write("common.scad", "size = 1; function sz() = size; module part() cube(sz());");
     let lib = dir.write("mylib.scad", &format!("include <{common}>\nmodule widget() part();"));
-    let r = run_shared(&format!("include <{common}>\nsize = 2;\ns = sz();\nw = import(\"{lib}\");\npart();\necho(s);"), 2);
+    let r =
+        run_shared(&format!("include <{common}>\nsize = 2;\ns = sz();\nw = import(\"{lib}\");\npart();\necho(s);"), 2);
     assert_eq!(r.bodies.len(), 1);
     assert_near!(r.bodies[0].solid().volume(), 8.0, 1e-9);
     assert!(!r.out.contains("unknown variable"));
@@ -359,7 +396,8 @@ fn ImportLibrary__SharedIncludesKeepTheMainFilesScope() {
 #[test]
 fn ImportLibrary__ImportingTheMainFileLeavesItsGlobalsAlone() {
     let path = temp_path("main.scad");
-    let r = run_shared(&format!("r = rands(0, 1, 1)[0]; function g() = r;\nme = import(\"{path}\");\necho(r == g());"), 1);
+    let r =
+        run_shared(&format!("r = rands(0, 1, 1)[0]; function g() = r;\nme = import(\"{path}\");\necho(r == g());"), 1);
     assert!(r.out.contains("ECHO: true"));
 }
 
@@ -368,8 +406,10 @@ fn ImportLibrary__AFileUsedByMainAndByTheLibraryIsOneFile() {
     let dir = Dir::new();
     let x = dir.write("X.scad", "r = rands(0, 1, 1)[0]; function getr() = r;");
     let lib = dir.write("lib.scad", &format!("use <{x}>\nfunction lr() = getr();"));
-    let r = run(&format!("use <{x}>\nL = import(\"{lib}\");\nX = import(\"{x}\");\necho(getr() == \
-        L.fn.lr(), getr() == X.fn.getr());"));
+    let r = run(&format!(
+        "use <{x}>\nL = import(\"{lib}\");\nX = import(\"{x}\");\necho(getr() == \
+        L.fn.lr(), getr() == X.fn.getr());"
+    ));
     assert!(r.out.contains("ECHO: true, true"));
 }
 
@@ -381,7 +421,7 @@ fn ImportLibrary__AValueMissWarns() {
     let out = &r.out;
     assert!(out.contains("Ignoring unknown variable \"L.NOPE\""));
     assert!(out.contains("Ignoring unknown variable \"L.val.NOPE2\""));
-    assert!(!out.contains("o.nope"));  // a plain object stays silent
+    assert!(!out.contains("o.nope")); // a plain object stays silent
 }
 
 #[test]

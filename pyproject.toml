@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin >=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "openscad_rs_evaluator"
+version = "1.75.0"
+description = "Rust OpenSCAD evaluator with Python bindings"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT AND OFL-1.1"
+license-files = ["LICENSE", "crates/openscad_rs_evaluator/fonts/LICENSE"]
+authors = [{ name = "NeuSCAD Contributors" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+dependencies = ["numpy"]
+
+[project.urls]
+Homepage = "https://github.com/BelfrySCAD/openscad_rs_evaluator"
+Repository = "https://github.com/BelfrySCAD/openscad_rs_evaluator"
+
+[tool.maturin]
+manifest-path = "crates/openscad_rs_evaluator_py/Cargo.toml"
+module-name = "openscad_rs_evaluator._openscad_rs_evaluator"
+python-source = "python"
