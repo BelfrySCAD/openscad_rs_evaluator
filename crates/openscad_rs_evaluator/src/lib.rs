@@ -29,6 +29,7 @@ pub mod mesh_check;
 pub mod profile;
 pub mod reassign;
 pub mod scope_trail;
+pub mod segments;
 pub mod user_calls;
 pub mod utf8;
 pub mod value;
