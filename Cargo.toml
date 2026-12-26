@@ -13,7 +13,7 @@ default-members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator", 
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.75.0"
+version = "1.75.2"
 edition = "2021"
 license = "MIT"
 

@@ -1,5 +1,5 @@
 //! LALR(1) tables, copied from the parser that GNU Bison 3.8 makes from the C++
-//! project's `src/grammar/parser.y` (openscad_cpp_parser bbe657a). Generated data: do not edit.
+//! project's `src/grammar/parser.y` (openscad_cpp_parser 207b98e). Generated data: do not edit.
 //! Using the same tables keeps every parse and every "syntax error" text the same as the original.
 #![cfg_attr(rustfmt, rustfmt_skip)]
 

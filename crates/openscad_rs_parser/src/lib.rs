@@ -1,4 +1,4 @@
-//! OpenSCAD parser. A Rust port of openscad_cpp_parser (bbe657a); each module keeps the name of
+//! OpenSCAD parser. A Rust port of openscad_cpp_parser (207b98e); each module keeps the name of
 //! the C++ file it comes from.
 
 pub mod api;
