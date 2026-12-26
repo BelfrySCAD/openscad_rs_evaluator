@@ -2133,6 +2133,9 @@ fn MeshRepairModule__ToleranceWeldsVerticesThatTheDefaultLeavesSplit() {
     assert_eq!(tight.bodies[0].solid().status(), MeshError::NoError);
     assert_eq!(loose.bodies[0].solid().status(), MeshError::NoError);
     assert!(loose.bodies[0].solid().num_tri() <= tight.bodies[0].solid().num_tri());
+    let named = eval_src(&["mesh_repair(tolerance=0.01) ", split].concat());
+    assert_eq!(named.bodies.len(), 1);
+    assert_eq!(named.bodies[0].solid().num_tri(), loose.bodies[0].solid().num_tri());
 }
 
 #[test]

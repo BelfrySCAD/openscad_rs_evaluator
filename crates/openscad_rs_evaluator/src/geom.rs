@@ -25,7 +25,7 @@ pub fn compose(a: Mat3x4, b: Mat3x4) -> Mat3x4 {
     mat4_to_mat3x4(mat3x4_to_mat4(a) * mat3x4_to_mat4(b))
 }
 
-/// The library measures the box of a mesh before it drops the vertices that no triangle uses. This
+/// The library measures the box of a mesh before it drops vertices, unused or simplified away. This
 /// measures what is left. The mesh's tolerance stays that of the first box.
 fn fit_box(m: Manifold) -> Manifold {
     let (points, old) = (&m.as_impl().vert_pos, m.bounding_box());
@@ -113,6 +113,11 @@ impl Solid {
             return Solid::lazy(Lazy::Moved(of.clone(), compose(*m, *first)));
         }
         Solid::lazy(Lazy::Moved(self.clone(), *m))
+    }
+
+    /// The library keeps the box of the solid from before.
+    pub fn simplify(&self, tolerance: f64) -> Solid {
+        fit_box(Manifold::simplify(self, tolerance)).into()
     }
 
     /// Negative for a solid that is inside out. That of `Manifold` has no sign.

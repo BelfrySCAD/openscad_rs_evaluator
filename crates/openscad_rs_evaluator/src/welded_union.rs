@@ -307,5 +307,5 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
         undo.into_iter().for_each(|(v, was)| set_point(&mut mesh, v, was));
         return Solid::from_mesh64(&mesh);
     }
-    restored.as_original().simplify(10.0 * eps).into()
+    Solid::from(restored.as_original()).simplify(10.0 * eps)
 }

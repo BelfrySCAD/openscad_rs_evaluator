@@ -6,7 +6,7 @@ use crate::common::*;
 const FEATURES: &[&str] = &[
     "separate-children", "minkowski-diff", "sphere-styles", "export-name", "simplify-op", "expr-import",
     "object-function", "roof-op", "render-expr", "polyhedron-vnf", "linear-solve", "levelset", "svg-class",
-    "alpha-wrap",
+    "alpha-wrap", "profile-time",
 ];
 
 #[test]

@@ -245,7 +245,7 @@ pub fn generate_simplify(
                 DEFAULT_FRACTION * (d.x * d.x + d.y * d.y + d.z * d.z).sqrt()
             });
             if tol > 0.0 {
-                *body = body.simplify(tol).into();
+                *body = body.simplify(tol);
                 b.tri_colors = None;
             }
         } else if let Some(section) = &mut b.section {

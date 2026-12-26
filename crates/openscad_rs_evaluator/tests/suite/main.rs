@@ -30,6 +30,7 @@ mod test_hostile_imports;
 mod test_import_export;
 mod test_import_library;
 mod test_include_cache;
+mod test_language_features;
 mod test_manifold_cache;
 mod test_mesh_check;
 mod test_module_ref;

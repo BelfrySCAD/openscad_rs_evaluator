@@ -68,14 +68,14 @@ fn dxf_options(ev: &mut Evaluator, args: &CallArgs, layer: &Value, pos: Option<&
     if layer.is_undef() || layer.as_str().is_some_and(|s| s.is_empty()) {
         options.layer = None;
     }
-    let origin = args.get(None, "origin");
+    let origin = args.get(Some(3), "origin");
     if let Some(o) = two_numbers(&origin) {
         options.origin = o;
     } else if !origin.is_undef() {
         let given = fmt_value(&origin);
         ev.warn(&format!("Unable to convert import(..., origin={given}) parameter to vec2"), pos);
     }
-    if let Some(s) = args.get(None, "scale").as_num().filter(|s| *s > 0.0) {
+    if let Some(s) = args.get(Some(4), "scale").as_num().filter(|s| *s > 0.0) {
         options.scale = s;
     }
     options
@@ -179,7 +179,7 @@ pub fn resolve_import(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> Eva
     let (args, inner) = resolve_call_args(ev, call, ctx)?;
     let pos = Some(call.position());
     let file = get_renamed(ev, &args, Some(0), "file", "filename");
-    let layer = get_renamed(ev, &args, None, "layer", "layername");
+    let layer = get_renamed(ev, &args, Some(1), "layer", "layername");
     let mut dxf = dxf_options(ev, &args, &layer, pos);
     dxf.disc = Discretizer::from_ctx(&inner, |m| ev.warn(m, pos));
     let path = if file.is_undef() { None } else { Some(resolve_file_path(ev, &file, call.node())?) };
@@ -384,7 +384,7 @@ pub fn import_as_value(ev: &mut Evaluator, args: &CallArgs, node: &NodeRef, ctx:
     if extension == ".scad" {
         return ev.import_library(&path, is_true(args, "privates"), node);
     }
-    let layer = args.get(None, "layer");
+    let layer = args.get(Some(1), "layer");
     let read = match extension.as_str() {
         ".json" => load_json(&path),
         ".dxf" => {
