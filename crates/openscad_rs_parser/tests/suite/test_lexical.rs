@@ -495,3 +495,10 @@ fn LexicalWhitespace__UnexpectedCharacterMessageIsValidUtf8() {
         }
     }
 }
+
+// Not in the C++ tests: at the end of a file, an error points at the closing quote.
+#[test]
+fn SourceSpans__EndOfFileAfterAStringIsAtItsClosingQuote() {
+    let said = try_parse("x=\"ab\"").unwrap_err().to_string();
+    assert!(said.contains("line 1, column 6"), "{said}");
+}
