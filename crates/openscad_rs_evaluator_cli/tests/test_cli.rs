@@ -561,7 +561,10 @@ fn CliDebugRepl__PreRunEofExitsCleanlyWithoutExporting() {
 fn CliDebugRepl__PreRunCommandDispatchCoversAllBranches() {
     let src = write_script("m.scad", MODULE);
     let out = scratch("m_out.stl");
-    let input = [ "break bogus", "delete bogus", "break 2", "info breakpoints", "delete 2", "info breakpoints", "delete", "info bogus_sub_command", "list 2", "list abc", "help", "totally_unknown_command", "quit"];
+    let input = [
+        "break bogus", "delete bogus", "break 2", "info breakpoints", "delete 2", "info breakpoints",
+        "delete", "info bogus_sub_command", "list 2", "list abc", "help", "totally_unknown_command", "quit",
+    ];
     let r = run_with(&[&src, "-o", &out, "--debug"], &input);
     assert_eq!(r.code, 0);
     let log = r.out;
@@ -591,7 +594,10 @@ fn CliDebugRepl__PausedEofAbortsWithoutExporting() {
 fn CliDebugRepl__PausedCommandDispatchCoversAllBranches() {
     let src = write_script("m.scad", MODULE);
     let out = scratch("m_out.stl");
-    let input = [ "run", "print", "print does_not_exist", "set", "set width=\"hi\"", "set width=not_a_number", "delete", "info bogus_sub_command", "help", "totally_unknown_command", "continue"];
+    let input = [
+        "run", "print", "print does_not_exist", "set", "set width=\"hi\"", "set width=not_a_number", "delete",
+        "info bogus_sub_command", "help", "totally_unknown_command", "continue",
+    ];
     let r = run_with(&[&src, "-o", &out, "--debug"], &input);
     assert_eq!(r.code, 0);
     let log = r.out;
@@ -896,7 +902,10 @@ fn CliDebugRepl__ListByNameWorksFromPausedPromptToo() {
 fn CliDebugRepl__UpDownAndFrameMoveTheInspectedFrame() {
     let src = write_script("frames.scad", "function f(x) = x + 1;\ny = f(2);\necho(y);\ncube(1);\n");
     let out = scratch("frames_out.stl");
-    let input = ["break 1", "run", "continue", "up", "up", "print x", "down", "down", "print x", "frame", "frame 1", "frame 7", "frame x", "info breakpoints", "break 3", "continue", "continue"];
+    let input = [
+        "break 1", "run", "continue", "up", "up", "print x", "down", "down", "print x", "frame", "frame 1",
+        "frame 7", "frame x", "info breakpoints", "break 3", "continue", "continue",
+    ];
     let r = run_with(&[&src, "-o", &out, "--debug"], &input);
     assert_eq!(r.code, 0);
     let expected = concat!(
@@ -943,7 +952,10 @@ fn CliDebugRepl__AliasesAndStepsThroughCallsInOneSession() {
             "echo(a, b);\n",
         ));
     let out = scratch("alias_out.stl");
-    let input = ["b 6", "d 6", "d nowhere.scad:3", "l 1", "h", "r", "info variables", "s", "bt", "where", "f", "f 0", "fin", "n", "sc", "n", "p a", "set a=true", "set q=undef", "set z=false", "l", "b 6", "d 6", "h", "c"];
+    let input = [
+        "b 6", "d 6", "d nowhere.scad:3", "l 1", "h", "r", "info variables", "s", "bt", "where", "f", "f 0",
+        "fin", "n", "sc", "n", "p a", "set a=true", "set q=undef", "set z=false", "l", "b 6", "d 6", "h", "c",
+    ];
     let r = run_with(&[&src, "-o", &out, "--debug"], &input);
     assert_eq!(r.code, 0);
     let log = r.out;
