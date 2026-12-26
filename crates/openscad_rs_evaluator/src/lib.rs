@@ -33,6 +33,7 @@ pub mod reassign;
 pub mod scope_trail;
 pub mod segments;
 pub mod trig;
+pub mod tessellate;
 pub mod user_calls;
 pub mod utf8;
 pub mod value;
