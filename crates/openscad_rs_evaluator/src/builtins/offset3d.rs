@@ -966,7 +966,7 @@ fn winding(x: Vec3, m: &Mesh) -> f64 {
     sum / (2.0 * PI)
 }
 /// A point inside a shell, or inside the hole that it bounds: just off its largest triangle.
-fn probe(shell: &Manifold) -> Vec3 {
+fn probe(shell: &Solid) -> Vec3 {
     let m = mesh_of(shell);
     let (mut best, mut area, mut normal) = (0, -1.0, ZERO);
     for (i, t) in m.t.iter().enumerate() {
@@ -1117,15 +1117,15 @@ fn offset_centred(m: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
         (shells.len(), shells.iter().map(|c| c.genus()).sum::<i32>())
     };
     // The simpler one, if nothing but the triangles changed.
-    let if_same = |new: Manifold, old: Solid| {
+    let if_same = |new: Solid, old: Solid| {
         if (new.volume() - old.volume()).abs() <= tiny && shape(&new) == shape(&old) {
-            new.into()
+            new
         } else {
             old
         }
     };
     // Every piece is a source of its own, and simplify() merges nothing across sources.
-    let simplified = |x: Solid| if_same(x.as_original().simplify(0.0), x);
+    let simplified = |x: Solid| if_same(x.as_original().simplify(0.0).into(), x);
 
     let mut pieces = vec![];
     let swept = mode == Offset3DMode::Round && d > 0.0;
@@ -1169,7 +1169,7 @@ fn offset_centred(m: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
     let make_pieces = || if swept { Builder::new(&mesh, d, mode, segs, false).build() } else { pieces.clone() };
     let res = clean_shells(simple, m, make_pieces, d);
     timer.lap("clean");
-    if_same(bare(&res).simplify(1e-9 * scale), res)
+    if_same(bare(&res).simplify(1e-9 * scale).into(), res)
 }
 
 /// `m` made larger by `d`, or smaller where that is negative. `segs`: of the full circles of round

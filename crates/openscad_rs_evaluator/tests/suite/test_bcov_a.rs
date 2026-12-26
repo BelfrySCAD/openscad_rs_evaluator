@@ -56,9 +56,7 @@ fn DxfImport__MissingAndSelfInsertingBlocksDrawNothing() {
 #[test]
 fn DxfImport__ANonNumericGroupCodeEndsTheFile() {
     let tri = line_ent(0, 0, 10, 0) + &line_ent(10, 0, 10, 10) + &line_ent(10, 10, 0, 0);
-    let square = line_ent(20, 0, 30, 0)
-        + &line_ent(30, 0, 30, 10)
-        + &line_ent(30, 10, 20, 10)
-        + &line_ent(20, 10, 20, 0);
+    let square =
+        line_ent(20, 0, 30, 0) + &line_ent(30, 0, 30, 10) + &line_ent(30, 10, 20, 10) + &line_ent(20, 10, 20, 0);
     assert_near!(import_dxf(&dxf_file(&(tri + "0\nPOINT\nxyz\nnope\n" + &square), "")).area(), 50.0, 1e-9);
 }
