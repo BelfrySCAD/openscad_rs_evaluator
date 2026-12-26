@@ -4,8 +4,9 @@ members = [
     "crates/openscad_rs_parser",
     "crates/openscad_rs_evaluator",
     "crates/openscad_rs_evaluator_py",
+    "crates/openscad_rs_evaluator_wasm",
 ]
-# Not the Python module: it needs a Python to build.
+# Not the Python and web modules: they need a Python and a WebAssembly target to build.
 default-members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator"]
 
 [workspace.package]

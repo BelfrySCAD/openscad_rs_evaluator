@@ -1,0 +1,14 @@
+[package]
+name = "openscad_rs_evaluator_wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly module of openscad_rs_evaluator"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doc = false
+
+[dependencies]
+openscad_rs_evaluator = { path = "../openscad_rs_evaluator" }

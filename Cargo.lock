@@ -385,6 +385,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openscad_rs_evaluator_wasm"
+version = "1.75.0"
+dependencies = [
+ "openscad_rs_evaluator",
+]
+
+[[package]]
 name = "openscad_rs_parser"
 version = "1.75.0"
 dependencies = [
