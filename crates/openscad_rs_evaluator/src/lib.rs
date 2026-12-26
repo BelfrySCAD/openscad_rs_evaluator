@@ -26,6 +26,8 @@ pub mod hash_order;
 pub mod import_dxf;
 pub mod import_mesh;
 pub mod import_scene;
+pub mod import_surface;
+pub mod import_svg;
 pub mod import_text;
 pub mod linear_solve;
 pub mod list;
@@ -44,6 +46,7 @@ pub mod value;
 pub mod vm;
 pub mod walk;
 pub mod welded_union;
+pub mod xml_tree;
 pub mod zip_stored;
 pub mod xkcd_colors;
 
