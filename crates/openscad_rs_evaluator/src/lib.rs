@@ -23,6 +23,7 @@ pub mod format_closure;
 pub mod function_builtins;
 pub mod geom;
 pub mod import_mesh;
+pub mod import_scene;
 pub mod import_text;
 pub mod list;
 pub mod manifold_cache;
