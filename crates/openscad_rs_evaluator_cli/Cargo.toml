@@ -1,0 +1,16 @@
+[package]
+name = "openscad_rs_evaluator_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs an OpenSCAD script and exports what it makes"
+
+[[bin]]
+name = "openscad-rs-evaluator"
+path = "src/main.rs"
+
+[dependencies]
+openscad_rs_parser = { path = "../openscad_rs_parser" }
+openscad_rs_evaluator = { path = "../openscad_rs_evaluator" }
+ctrlc = "3"
+rustyline = { version = "19", default-features = false }

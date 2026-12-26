@@ -54,7 +54,7 @@ pub struct DebugStop<'a> {
     pub expr_level: bool,
     pub origin: &'a str,
     pub call_stack: &'a [CallStackFrame],
-    /// Builds the frames, innermost last; costly, so only on demand.
+    /// Builds the frames, innermost first; costly, so only on demand.
     pub frames: &'a dyn Fn() -> Vec<DebugFrame>,
     /// (file, line) of each child statement that a step into this one can stop at.
     pub children_positions: Option<&'a [(String, i32)]>,
