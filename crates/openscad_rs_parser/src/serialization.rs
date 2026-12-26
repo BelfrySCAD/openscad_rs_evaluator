@@ -482,9 +482,11 @@ fn yaml_scalar(v: &Value) -> String {
     match v {
         Value::Number(n) if n.is_f64() => format_g(n.as_f64().unwrap(), 6),
         Value::String(s) => {
+            // Reading a plain one trims it, and takes what it can for a number.
             let quote = matches!(s.as_str(), "" | "null" | "true" | "false")
                 || s.contains([':', '#', '\n', '"', '\'', '{', '}', '[', ']', '&', '*', '!', '|', '>', '%', '@', '`', ','])
-                || s.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+                || s.starts_with(|c: char| c.is_ascii_digit() || c <= ' ' || matches!(c, '-' | '+' | '.'))
+                || s.ends_with(|c| c <= ' ');
             if !quote {
                 return s.clone();
             }

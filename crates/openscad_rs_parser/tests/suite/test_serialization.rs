@@ -114,15 +114,13 @@ if (x) cube(1); else { cube(2); }
 fn Serialization__EveryNodeComesBackFromJsonAndYaml() {
     let ast = get_ast_from_string(EVERYTHING, true, "<string>").unwrap();
     let json = ast_list_to_json(&ast, true);
-    for indent in [2, -1] {
-        let back = ast_from_json_string(&ast_to_json_string(&ast, true, indent)).unwrap();
+    for back in [
+        ast_from_json_string(&ast_to_json_string(&ast, true, 2)).unwrap(),
+        ast_from_json_string(&ast_to_json_string(&ast, true, -1)).unwrap(),
+        ast_from_yaml_string(&ast_to_yaml_string(&ast, true)).unwrap(),
+    ] {
         assert_eq!(ast_list_to_json(&back, true), json);
     }
-    // YAML loses the spaces around a comment's text, as the C++ parser's does.
-    let tight = EVERYTHING.replace("// ", "//").replace("/* ", "/*").replace(" */", "*/");
-    let ast = get_ast_from_string(tight, true, "<string>").unwrap();
-    let back = ast_from_yaml_string(&ast_to_yaml_string(&ast, true)).unwrap();
-    assert_eq!(ast_list_to_json(&back, true), ast_list_to_json(&ast, true));
 }
 
 #[test]
@@ -159,5 +157,18 @@ fn Serialization__FormatG() {
         (f64::NAN, 6, "nan"), (f64::INFINITY, 6, "inf"), (f64::NEG_INFINITY, 6, "-inf"),
     ] {
         assert_eq!(format_g(v, digits), text);
+    }
+}
+
+#[test]
+fn Serialization__YamlKeepsEveryText() {
+    // Spaces at the ends, and text that reads as a number.
+    for src in [
+        "// a comment \ncube(1);", "/* a span */ cube(1);", "x = \" \";", "x = \"\ta\t\";", "x = \"\t5\";", "x = \".5\";",
+        "x = \"+5\";", "x = \"inf\";", "inf = nan;", "x = \"a\r\";",
+    ] {
+        let ast = get_ast_from_string(src, true, "<string>").unwrap();
+        let back = ast_from_yaml_string(&ast_to_yaml_string(&ast, true));
+        assert_eq!(back.map(|b| ast_list_to_json(&b, true)), Ok(ast_list_to_json(&ast, true)), "{src}");
     }
 }
