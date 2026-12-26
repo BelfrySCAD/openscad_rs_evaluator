@@ -1,0 +1,187 @@
+//! alpha_wrap(): the skin round solids and round clouds of points.
+
+use crate::common::*;
+use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// An L bracket with a 4-wide hole and a 4-wide slot: genus 2.
+const BRACKET: &str = "difference() {  union() { cube([40, 10, 4]); cube([4, 10, 30]); }  \
+    translate([20, 5, -1]) cylinder(d=4, h=10, $fn=48);  translate([-1, 3, 12]) cube([10, 4, 10]);}";
+/// 400 points spread evenly over a sphere of radius 10 (a Fibonacci lattice): about 1.8 apart, no faces
+/// at all.
+const SPHERE_CLOUD: &str = "pts = [for (i = [0:399]) let(t = i * 137.508, z = 1 - 2 * (i + 0.5) / 400, \
+    r = sqrt(1 - z * z)) 10 * [r * cos(t), r * sin(t), z]];";
+
+fn sole_body(e: &Evaluated) -> &Solid {
+    e.bodies[0].solid()
+}
+
+#[test]
+fn AlphaWrap__BridgesGapsNarrowerThanAlpha() {
+    let plain = eval_src(&format!("{BRACKET};"));
+    assert_eq!(sole_body(&plain).genus(), 2);
+    // A ball of radius 3 cannot enter the 4-wide hole or slot: both capped.
+    let wide = eval_src(&format!("alpha_wrap(3, 0.5) {BRACKET};"));
+    assert_eq!(wide.bodies.len(), 1);
+    assert_eq!(sole_body(&wide).status(), MeshError::NoError);
+    assert_eq!(sole_body(&wide).genus(), 0);
+    // One of radius 0.5 can: both kept.
+    let narrow = eval_src(&format!("alpha_wrap(0.5, 0.5) {BRACKET};"));
+    assert_eq!(sole_body(&narrow).genus(), 2);
+}
+
+#[test]
+fn AlphaWrap__FlatSidesAreMerged() {
+    // Two cubes: without the merge the skin was 7,282 triangles; merged at
+    // offset/100 it is ~2.2k, with the volume unchanged (#941).
+    let two = "{ cube(10); translate([11,0,0]) cube(5); }";
+    let w = eval_src(&format!("alpha_wrap(0.5, 0.01) {two}"));
+    assert_eq!(sole_body(&w).status(), MeshError::NoError);
+    assert!(sole_body(&w).num_tri() < 3000);
+    assert_near!(sole_body(&w).volume(), 1132.51, 0.01);
+}
+
+#[test]
+fn AlphaWrap__SkinSitsOffsetOutsideTheInput() {
+    let w = eval_src(&format!("alpha_wrap(0.5, 0.1) {BRACKET};"));
+    let bb = sole_body(&w).bounding_box();
+    assert_near!(bb.min.x, -0.1, 1e-4);
+    assert_near!(bb.min.y, -0.1, 1e-4);
+    assert_near!(bb.min.z, -0.1, 1e-4);
+    assert_near!(bb.max.x, 40.1, 1e-4);
+    assert_near!(bb.max.y, 10.1, 1e-4);
+    assert_near!(bb.max.z, 30.1, 1e-4);
+    // It encloses the input: wrapping only ever adds volume.
+    let plain = eval_src(&format!("{BRACKET};"));
+    assert!(sole_body(&w).volume() > sole_body(&plain).volume());
+}
+
+#[test]
+fn AlphaWrap__DefaultsScaleWithTheModel() {
+    // No arguments: alpha 1/20 of the bounding diagonal, offset alpha/30, so
+    // the same model 100x larger wraps to the same shape, scaled.
+    let small = eval_src(&format!("alpha_wrap() {BRACKET};"));
+    let big = eval_src(&format!("alpha_wrap() scale(100) {BRACKET};"));
+    // Close, not identical: the scaled input's float coordinates are not
+    // exactly 100x the small one's, so near-ties in the Delaunay
+    // triangulation can break the other way. Both are valid wraps.
+    assert_near!(sole_body(&big).num_tri(), sole_body(&small).num_tri(), 0.05 * sole_body(&small).num_tri() as f64);
+    assert_near!(sole_body(&big).volume(), sole_body(&small).volume() * 1e6, sole_body(&big).volume() * 0.01);
+}
+
+#[test]
+fn AlphaWrap__WrapsAnOpenPolyhedron() {
+    // A box with no top: Manifold refuses it, so polyhedron() keeps the raw
+    // triangles. alpha_wrap() wraps those like any other.
+    let open =
+        "polyhedron([[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]], [[0,3,2,1],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]])";
+    let e = eval_src(&format!("alpha_wrap(2, 0.2) {open};"));
+    let mut w = e.messages();
+    w.retain(|m| m.contains("alpha_wrap"));
+    assert_eq!(e.bodies.len(), 1);
+    assert_eq!(sole_body(&e).status(), MeshError::NoError);
+    assert!(sole_body(&e).volume() > 0.0);
+    assert!(w.is_empty());
+}
+
+#[test]
+fn AlphaWrap__OverlappingChildrenWrapAsOne() {
+    let e = eval_src("alpha_wrap(1, 0.1) { cube(20, center=true); translate([12,0,0]) sphere(12, $fn=48); }");
+    assert_eq!(e.bodies.len(), 1);
+    assert_eq!(sole_body(&e).genus(), 0);
+    assert_eq!(sole_body(&e).status(), MeshError::NoError);
+}
+
+#[test]
+fn AlphaWrap__RejectsANonPositiveAlphaOrOffset() {
+    for call in [
+        "alpha_wrap(0) cube(1);",
+        "alpha_wrap(-1) cube(1);",
+        "alpha_wrap(1, 0) cube(1);",
+        "alpha_wrap(\"big\") cube(1);",
+    ] {
+        let w = warnings_for(call);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("must be a positive number"));
+        // ...and the child is left as it was rather than dropped.
+        let e = eval_src(call);
+        assert_eq!(e.bodies.len(), 1);
+        assert_near!(sole_body(&e).volume(), 1.0, 1e-9);
+    }
+}
+
+#[test]
+fn AlphaWrap__LeavesTwoDChildrenAlone() {
+    let w = warnings_for("alpha_wrap() square(5);");
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("2D children are not wrapped"));
+}
+
+#[test]
+fn AlphaWrap__StopsWhenCancelled() {
+    let mut e = prepare(&format!("alpha_wrap(0.05, 0.01) {BRACKET};"), EvalOptions::default());
+    let flag = Arc::new(AtomicBool::new(false));
+    e.ev.set_cancel_flag(Some(flag.clone()));
+    let tree = e.ev.resolve_tree(&e.ast, &e.ctx).unwrap();
+    flag.store(true, Ordering::Relaxed);
+    assert!(e.ev.generate_tree(&tree).is_err());
+}
+#[test]
+fn AlphaWrap__PointsWrapACloudIntoASolid() {
+    // #1037: a point cloud becomes a closed solid. alpha 3 bridges the ~1.8
+    // spacing; the skin sits the default offset, alpha/30, out.
+    let e = eval_src(&format!("{SPHERE_CLOUD}alpha_wrap(alpha = 3, points = pts);"));
+    assert_eq!(e.bodies.len(), 1);
+    let m = sole_body(&e);
+    assert_eq!(m.status(), MeshError::NoError);
+    assert_eq!(m.genus(), 0);
+    assert_eq!(m.decompose().len(), 1);
+    let ball = 4.0 / 3.0 * PI;
+    assert!(m.volume() > 0.95 * ball * 1000.0); // the sphere the points sample
+    assert!(m.volume() < ball * 10.1f64.powi(3)); // no bigger than one offset out
+    assert_near!(m.bounding_box().max.z, 10.0 * (1.0 - 1.0 / 400.0) + 0.1, 0.05);
+}
+
+#[test]
+fn AlphaWrap__ACloudsDefaultAlphaBridgesItsSpacing() {
+    // 40 points ~5.3 apart: at the solids' default, 1/20 of the diagonal
+    // (1.7), the ball passed between them and each point was wrapped alone,
+    // 40 specks. A cloud's default is at least 1.5x its median spacing.
+    let e = eval_src(
+        "pts = [for (i = [0:39]) let(t = i * 137.508, z = 1 - 2 * (i + 0.5) / 40, r = sqrt(1 - z * z)) 10 * [r * cos(t), r * sin(t), z]]; alpha_wrap(points = pts);");
+    assert_eq!(e.bodies.len(), 1);
+    assert_eq!(sole_body(&e).genus(), 0);
+    assert_eq!(sole_body(&e).decompose().len(), 1);
+    assert!(sole_body(&e).volume() > 3000.0);
+    // A dense cloud closes at the default too.
+    let dense = eval_src(&format!("{SPHERE_CLOUD}alpha_wrap(points = pts);"));
+    assert_eq!(sole_body(&dense).genus(), 0);
+    assert_eq!(sole_body(&dense).decompose().len(), 1);
+}
+
+#[test]
+fn AlphaWrap__PointsAndChildrenTogetherIsAnError() {
+    // One input or the other: allowing both later would break no script.
+    assert!(fails("alpha_wrap(points = [[0,0,0], [1,0,0], [0,1,0], [0,0,1]]) cube(1);"));
+}
+
+#[test]
+fn AlphaWrap__PointsThatAreNotThreeDWarnAndWrapNothing() {
+    for call in
+        ["alpha_wrap(points = [[0, 0], [1, 0]]);", "alpha_wrap(points = 5);", "alpha_wrap(points = [[0, 0, \"z\"]]);"]
+    {
+        let w = warnings_for(call);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("points must be a list of [x, y, z] points"));
+        assert!(eval_src(call).bodies.is_empty());
+    }
+    assert!(eval_src("alpha_wrap(points = []);").bodies.is_empty());
+}
+
+#[test]
+fn AlphaWrap__FeatureLevelTwoMeansPoints() {
+    let e = eval_src("echo(supported_feature(\"alpha-wrap\"));");
+    let out = e.messages();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0], "ECHO: 2");
+}
