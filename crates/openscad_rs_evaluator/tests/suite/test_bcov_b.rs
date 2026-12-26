@@ -522,7 +522,7 @@ fn BcovLevelSet__MoreArgumentChecks() {
 fn BcovCache__HitsOnSectionsEmptySolidsAndMergedParts() {
     let cache = Arc::new(ManifoldCache::new(0));
     let src = "translate([1,0]) square(2); translate([0,0,5]) cube(0);translate([0,0,9]) union() { color(\"red\") cube(1);  color(\"blue\") translate([2,0,0]) cube(1); }";
-    let first = eval_with(src, Some(&cache), true);
+    let _first = eval_with(src, Some(&cache), true);
     let entries = cache.size();
     assert!(entries > 0);
     let again = eval_with(src, Some(&cache), true);
