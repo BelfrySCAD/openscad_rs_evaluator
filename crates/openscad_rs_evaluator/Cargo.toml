@@ -1,0 +1,10 @@
+[package]
+name = "openscad_rs_evaluator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Evaluates OpenSCAD scripts to 3D geometry"
+
+[dependencies]
+openscad_rs_parser = { path = "../openscad_rs_parser" }
+rustc-hash = "2"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/openscad_rs_parser"]
+members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator"]
 
 [workspace.package]
 version = "1.75.0"
