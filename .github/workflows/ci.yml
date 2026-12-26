@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # A release PR changes only the version, which no test can see.
+      - name: Is this only a version bump?
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          versions='["pyproject.toml", "Cargo.toml", "Cargo.lock"]'
+          other=$(gh api "$FILES" --paginate --jq ".[] | select(.filename as \$f | $versions | index(\$f) | not) | .filename")
+          lines=$(gh api "$FILES" --paginate --jq ".[] | select(.filename as \$f | $versions | index(\$f)) | .patch" \
+            | grep -E '^[-+]' | grep -vE '^[-+]version = "[^"]*"$' || true)
+          if [ -z "$other" ] && [ -z "$lines" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Only the version changed; nothing to test."
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip != 'true'
+      - name: Test
+        if: steps.gate.outputs.skip != 'true'
+        run: cargo test --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-wasip1
+      - run: wasm/build.sh
+      - run: node --test --test-timeout=600000 wasm/test_api.mjs
