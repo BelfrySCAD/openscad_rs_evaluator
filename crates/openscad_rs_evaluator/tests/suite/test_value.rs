@@ -882,3 +882,16 @@ fn ObjectFind__ConcurrentFirstLookupsAgree() {
         assert_eq!(wrong, 0);
     }
 }
+
+// Both evaluation paths build the Value, and only one of them was reached
+// by a first attempt at this.
+#[test]
+fn StringEscapes__BothEvaluationPathsCookTheLiteral() {
+    // Tree-walking path: a literal at top level.
+    // Tree-walking path: a literal at top level.
+    assert_eq!(echoes("echo(len(\"a\\nb\"));"), ["ECHO: 3"]);
+    // Compiled path: inside a function body, which is what gets compiled
+    // to bytecode.
+    assert_eq!(echoes("function f() = len(\"a\\nb\");\necho(f());"), ["ECHO: 3"]);
+    assert_eq!(echoes("function g() = len(\"a \\\nb\");\necho(g());"), ["ECHO: 3"]);
+}
