@@ -60,10 +60,23 @@ impl Solid {
         Solid(Arc::new(SolidInner { lazy: Mutex::new(Some(l)), mesh: OnceLock::new() }))
     }
     pub fn from_mesh64(m: &MeshGL64) -> Solid {
-        Manifold::from_mesh_gl64(m).into()
+        Solid::imported(Manifold::from_mesh_gl64(m))
     }
     pub fn from_mesh(m: &MeshGL) -> Solid {
-        Manifold::from_mesh_gl(m).into()
+        Solid::imported(Manifold::from_mesh_gl(m))
+    }
+    /// The bounds of a mesh just read still count the vertices that no triangle uses. C++ takes them
+    /// from the triangles.
+    fn imported(m: Manifold) -> Solid {
+        let mut bounds = Box3::default();
+        m.as_impl().vert_pos.iter().for_each(|p| bounds.union_point(*p));
+        let old = m.bounding_box();
+        if m.is_empty() || (old.min == bounds.min && old.max == bounds.max) {
+            return m.into();
+        }
+        let mut mesh = m.as_impl().clone();
+        mesh.bbox = bounds;
+        Manifold::from_impl(mesh).into()
     }
     /// For a subtraction, the first less all the others.
     pub fn batch(op: OpType, mut parts: Vec<Solid>) -> Solid {
