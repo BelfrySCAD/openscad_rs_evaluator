@@ -17,6 +17,7 @@ pub mod eval_context;
 pub mod eval_error;
 pub mod eval_use;
 pub mod evaluator;
+pub mod export;
 pub mod export_csg;
 pub mod font_provider;
 pub mod format_closure;
@@ -41,6 +42,7 @@ pub mod vm;
 pub mod walk;
 pub mod welded_union;
 pub mod xkcd_colors;
+pub mod zip_stored;
 
 const fn number(s: &str) -> u32 {
     let (b, mut n, mut i) = (s.as_bytes(), 0, 0);
