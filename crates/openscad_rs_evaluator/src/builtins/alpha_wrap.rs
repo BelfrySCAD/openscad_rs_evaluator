@@ -8,9 +8,10 @@
 
 use super::eval_block;
 use super::prelude::*;
+use crate::heap::Heap;
 use robust::Coord3D;
 use std::cell::Cell;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 /// Of the size of the input.
 const DEFAULT_ALPHA: f64 = 1.0 / 20.0;
@@ -229,23 +230,6 @@ struct Gate {
     face: usize,
     generation: u32,
 }
-impl Ord for Gate {
-    fn cmp(&self, o: &Gate) -> std::cmp::Ordering {
-        self.width.total_cmp(&o.width)
-    }
-}
-impl PartialOrd for Gate {
-    fn partial_cmp(&self, o: &Gate) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl PartialEq for Gate {
-    fn eq(&self, o: &Gate) -> bool {
-        self.cmp(o).is_eq()
-    }
-}
-impl Eq for Gate {}
-
 struct Wrapper<'a> {
     oracle: &'a Oracle,
     alpha2: f64,
@@ -253,7 +237,7 @@ struct Wrapper<'a> {
     pts: Vec<Vec3>,
     cells: Vec<Tet>,
     free: Vec<usize>,
-    gates: BinaryHeap<Gate>,
+    gates: Heap<Gate>,
     /// Where the last point went in.
     hint: usize,
     /// For each cell, the last point whose cavity it was in.
@@ -637,7 +621,7 @@ pub fn generate_alpha_wrap(
         pts: vec![],
         cells: vec![],
         free: vec![],
-        gates: BinaryHeap::new(),
+        gates: Heap::new(|a, b| a.width < b.width),
         hint: 0,
         in_cavity: vec![],
     };
