@@ -232,6 +232,9 @@ impl<T: Clone> TrailView<T> {
         let replaced = self.storage.borrow_mut().copy_visible(self.level, dst.level, keep, merge);
         drop(replaced);
     }
+    pub fn same_storage(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.storage, &o.storage)
+    }
     pub fn inside_bound_method(&self) -> bool {
         std::iter::successors(Some(self), |v| v.parent.as_deref()).any(|v| v.binds_self.get())
     }

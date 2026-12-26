@@ -1,0 +1,68 @@
+//! What a debugger attaches to a run.
+
+use crate::eval_error::CallStackFrame;
+use crate::value::Value;
+use openscad_rs_parser::SharedString;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub type EchoFn = Rc<dyn Fn(&str)>;
+pub type Vars = HashMap<SharedString, Value>;
+
+/// The variables one call sees.
+#[derive(Clone, Default, Debug)]
+pub struct DebugFrame {
+    /// Everything visible.
+    pub locals: Vars,
+    /// Of `locals`, what the call itself bound.
+    pub local_scope: Vars,
+    pub outer_scope: Vars,
+    pub dyn_names: Vec<SharedString>,
+}
+
+/// What the hook wants next.
+#[derive(Default)]
+pub struct DebugAction {
+    pub stop: bool,
+    /// Variables to set in the paused call.
+    pub mods: Vars,
+}
+pub const DEBUGGING_STOPPED: &str = "Debugging stopped.";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PostRunAction {
+    #[default]
+    None,
+    Stopped,
+    Restart,
+    Quit,
+}
+
+/// Where a run is paused.
+pub struct DebugStop<'a> {
+    pub line: i32,
+    pub depth: usize,
+    /// By breakpoint().
+    pub forced: bool,
+    /// Within an expression, not at a statement.
+    pub expr_level: bool,
+    pub origin: &'a str,
+    pub call_stack: &'a [CallStackFrame],
+    /// Builds the frames, innermost last; costly, so only on demand.
+    pub frames: &'a dyn Fn() -> Vec<DebugFrame>,
+}
+pub struct ErrorStop<'a> {
+    pub line: i32,
+    pub header: &'a str,
+    pub origin: &'a str,
+    pub call_stack: &'a [CallStackFrame],
+    pub frames: &'a dyn Fn() -> Vec<DebugFrame>,
+}
+
+#[derive(Clone, Default)]
+pub struct DebugHooks {
+    pub debug: Option<Rc<dyn Fn(&DebugStop) -> DebugAction>>,
+    pub error_break: Option<Rc<dyn Fn(&ErrorStop)>>,
+    /// (function, result, depth)
+    pub on_return: Option<Rc<dyn Fn(&str, &Value, usize)>>,
+}

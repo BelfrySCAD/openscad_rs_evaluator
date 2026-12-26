@@ -8,3 +8,5 @@ description = "Evaluates OpenSCAD scripts to 3D geometry"
 [dependencies]
 openscad_rs_parser = { path = "../openscad_rs_parser" }
 rustc-hash = "2"
+manifold-rust = { version = "0.19.10", features = ["parallel"] }
+clipper2-rust = "2"
