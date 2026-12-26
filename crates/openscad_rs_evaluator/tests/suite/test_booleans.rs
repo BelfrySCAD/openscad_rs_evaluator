@@ -2166,3 +2166,10 @@ fn Union2d__PiecesMissingByRoundingErrorAreJoined() {
     let gap = eval_src("union() { square(10); translate([10.001, 0]) square([1, 10]); }");
     assert_eq!(gap.bodies[0].flat().num_contour(), 2);
 }
+
+// Not in the C++ tests: clipper2-rust 2.x leaves a spike at each crossing here.
+#[test]
+fn Union2d__CrossingCirclesLeaveNoSpikes() {
+    let u = eval_src("union() { circle(2, $fn=32); translate([1,0]) circle(2, $fn=32); }");
+    assert_eq!(u.bodies[0].flat().num_vert(), 40);
+}

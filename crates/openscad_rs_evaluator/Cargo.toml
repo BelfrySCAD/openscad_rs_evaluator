@@ -9,7 +9,8 @@ description = "Evaluates OpenSCAD scripts to 3D geometry"
 openscad_rs_parser = { path = "../openscad_rs_parser" }
 rustc-hash = "2"
 manifold-rust = { version = "0.19.10", features = ["parallel"] }
-clipper2-rust = "2"
+# Not 2.x: it changed how crossings are found, and no longer gives the points that C++ Clipper2 gives.
+clipper2-rust = "=1.3.0"
 harfrust = "0.16"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png"] }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }

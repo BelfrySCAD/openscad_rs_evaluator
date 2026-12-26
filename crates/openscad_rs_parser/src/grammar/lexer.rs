@@ -329,10 +329,14 @@ impl<'a> Lexer<'a> {
                 [b'"', ..] => {
                     let val = text(&self.src[body..self.at]);
                     self.take(1);
-                    self.loc.first_line = start.first_line;
-                    self.loc.first_column = start.first_column;
-                    self.loc.first_offset = start.first_offset;
-                    return Some(self.token(STRING, Text::Str(val)));
+                    // `self.loc` stays at the closing quote, where the end of file is reported.
+                    let loc = Loc {
+                        first_line: start.first_line,
+                        first_column: start.first_column,
+                        first_offset: start.first_offset,
+                        ..self.loc
+                    };
+                    return Some(Token { kind: STRING, text: Text::Str(val), loc });
                 }
                 [b'\\', b'\r', b'\n', ..] => self.take(3),
                 [b'\\', _, ..] => self.take(2),
