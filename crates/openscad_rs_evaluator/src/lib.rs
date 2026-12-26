@@ -26,6 +26,7 @@ pub mod function_builtins;
 pub mod geom;
 mod heap;
 pub mod hash_order;
+pub mod host;
 pub mod import_dxf;
 pub mod import_mesh;
 pub mod import_scene;
