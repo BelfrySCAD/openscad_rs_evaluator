@@ -37,6 +37,7 @@ pub mod user_calls;
 pub mod utf8;
 pub mod value;
 pub mod vm;
+pub mod walk;
 pub mod welded_union;
 pub mod xkcd_colors;
 
