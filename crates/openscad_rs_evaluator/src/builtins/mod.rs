@@ -15,6 +15,7 @@ pub mod primitives_2d;
 pub mod primitives_3d;
 pub mod profile_time;
 pub mod roof;
+mod straight_skeleton;
 pub mod surface;
 pub mod text;
 pub mod topology;

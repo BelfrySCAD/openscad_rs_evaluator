@@ -22,6 +22,7 @@ pub mod font_provider;
 pub mod format_closure;
 pub mod function_builtins;
 pub mod geom;
+mod heap;
 pub mod linear_solve;
 pub mod list;
 pub mod manifold_cache;

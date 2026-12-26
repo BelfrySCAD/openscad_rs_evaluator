@@ -11,3 +11,4 @@ rustc-hash = "2"
 manifold-rust = { version = "0.19.10", features = ["parallel"] }
 clipper2-rust = "2"
 robust = "1"
+boostvoronoi = "0.12"
