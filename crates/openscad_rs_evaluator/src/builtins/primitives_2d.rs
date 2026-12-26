@@ -1,25 +1,10 @@
 //! circle(), square() and polygon().
 
 use super::prelude::*;
+use super::primitives_3d::lookup_radius;
 use crate::segments::{fn_segments_from_ctx, written_settings};
 use clipper2_rust::FillRule;
 use manifold_rust::cross_section::CrossSection;
-
-/// A radius given as itself or as a diameter; the diameter wins. What is no number is not given.
-pub(crate) fn lookup_radius(
-    ev: &mut Evaluator,
-    args: &CallArgs,
-    (r_pos, r_name): (usize, &str),
-    (d_pos, d_name): (usize, &str),
-    pos: Option<&Position>,
-) -> Option<f64> {
-    let r = args.get(r_pos, r_name).as_num();
-    let Some(d) = args.get(d_pos, d_name).as_num() else { return r };
-    if r.is_some() {
-        ev.warn(&format!("Ignoring radius argument \"{r_name}\" as diameter \"{d_name}\" is defined too."), pos);
-    }
-    Some(d / 2.0)
-}
 
 /// The `paths` of a polygon() or the `faces` of a polyhedron(), without what is no index of a point.
 pub(crate) fn read_index_lists(
@@ -133,7 +118,7 @@ pub fn resolve_2d(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalRes
     let mut params = CsgParams::from([("name", Value::Str(name.clone())), ("color", color_to_value(&inner.color))]);
     match &*name {
         "circle" => {
-            let r = lookup_radius(ev, &args, (0, "r"), (1, "d"), pos).unwrap_or(1.0);
+            let r = lookup_radius(ev, &args, Some(0), Some(1), "r", "d", pos).unwrap_or(1.0);
             let segs = fn_segments_from_ctx(&inner, r, |m| ev.warn(m, pos));
             params.insert("r", Value::Num(r));
             params.insert("segs", Value::Num(f64::from(segs)));
