@@ -74,14 +74,15 @@ pub fn getenv(name: &str) -> Option<String> {
     std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
-/// `path` with every symlink resolved as far as it exists, the rest tidied.
+/// `path` with every symlink resolved as far as it exists, the rest tidied. An empty one is the
+/// current directory.
 pub fn weakly_canonical(path: &str) -> String {
-    let mut at = Path::new(path);
+    let mut at = Path::new(if path.is_empty() { "." } else { path });
     let mut rest = vec![];
     loop {
-        if let Ok(real) = at.canonicalize() {
-            let tail: std::path::PathBuf = rest.iter().rev().collect();
-            return lexically_normal(&real.join(tail).to_string_lossy());
+        if let Ok(mut real) = at.canonicalize() {
+            real.extend(rest.iter().rev());
+            return lexically_normal(&real.to_string_lossy());
         }
         match (at.parent(), at.file_name()) {
             (Some(up), Some(name)) => {
@@ -107,5 +108,9 @@ mod tests {
         assert_eq!(parent_path("/a/b"), "/a");
         assert_eq!(parent_path("/a"), "/");
         assert_eq!(parent_path("a"), "");
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(weakly_canonical("."), here);
+        assert_eq!(weakly_canonical(""), here);
+        assert_eq!(weakly_canonical("./no-such-dir/x"), here + "/no-such-dir/x");
     }
 }

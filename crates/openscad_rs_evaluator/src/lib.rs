@@ -12,6 +12,7 @@ pub mod csg_resolve;
 pub mod css_colors;
 pub mod debug_hooks;
 pub mod debug_profile;
+pub mod debug_repl;
 pub mod dispatch;
 pub mod eval_context;
 pub mod eval_error;
