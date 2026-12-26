@@ -2173,3 +2173,47 @@ fn Union2d__CrossingCirclesLeaveNoSpikes() {
     let u = eval_src("union() { circle(2, $fn=32); translate([1,0]) circle(2, $fn=32); }");
     assert_eq!(u.bodies[0].flat().num_vert(), 40);
 }
+
+// Clipper2 filled one of this frame's eight holes: two crossings rounded to
+// one point, and the hole they closed off was thrown away as a stray loop
+// (vendor/clipper2-rust/PATCH.md). It is the end of BOSL2's sparse_wall().
+#[test]
+fn Union2d__AHoleClosedByRoundingIsKept() {
+    let u = eval_src(
+        "k = 0.5428571428571428; h = 5.689230786211394;
+        union() {
+          difference() { square([40,100],center=true); square([30,90],center=true); }
+          for (y=[-38,38]) translate([0,y]) for (s=[-k,k])
+            multmatrix([[1,0,0,0],[s,1,0,0],[0,0,1,0],[0,0,0,1]]) square([35,h],center=true);
+        }",
+    );
+    assert_eq!(u.bodies.len(), 1);
+    let cs = u.bodies[0].flat();
+    // The shape is its own mirror image, so each half covers as much.
+    let half = |y: &str| {
+        let e = eval_src(&["translate([-20,", y, "]) square([40,50]);"].concat());
+        cs.meet(&e.bodies[0].flat()).area()
+    };
+    assert_near!(half("0"), half("-50"), 1e-4);
+    assert_eq!(cs.num_contour(), 8);
+}
+
+// Not in the C++ tests: the case above came out right here even before the
+// fix, and this one, sparse_wall2d([40,100], strut=2), did not. The area is
+// what OpenSCAD 2022.08.22 gives.
+#[test]
+fn Union2d__TheHolesOfAThinSparseWallAreKept() {
+    let u = eval_src(
+        "k = 0.5157894736842106;
+        union() {
+          difference() { square([40,100],center=true); square([36,96],center=true); }
+          for (y=[-39.2:19.6:39.2]) translate([0,y]) {
+            multmatrix([[1,0,0,0],[-k,1,0,0],[0,0,1,0],[0,0,0,1]]) square([38,2.2503677754211067],center=true);
+            multmatrix([[1,0,0,0],[k,1,0,0],[0,0,1,0],[0,0,0,1]]) square([38,2.2503677754211067],center=true);
+          }
+        }",
+    );
+    let cs = u.bodies[0].flat();
+    assert_near!(cs.area(), 1313.844, 1e-2);
+    assert_eq!(cs.num_contour(), 17);
+}

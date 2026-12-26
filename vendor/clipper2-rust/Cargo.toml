@@ -1,0 +1,22 @@
+[package]
+name = "clipper2-rust"
+version = "1.3.0"
+edition = "2021"
+authors = ["Lars Brubaker <larsbrubaker@matterhackers.com>"]
+description = "Pure Rust port of the Clipper2 polygon clipping and offsetting library, patched: see PATCH.md"
+license = "BSL-1.0"
+repository = "https://github.com/larsbrubaker/clipper2-rust"
+publish = false
+
+[lib]
+name = "clipper2_rust"
+test = false
+doctest = false
+
+[features]
+using_z = []
+geo = ["dep:geo-types"]
+
+[dependencies]
+num-traits = "0.2"
+geo-types = { version = "0.7", optional = true }

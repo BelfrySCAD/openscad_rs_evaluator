@@ -41,6 +41,7 @@ A Rust port of `openscad_cpp_evaluator` 1.75.0 (commit `709755b`) and `openscad_
 ## Known differences from C++
 
 - `clipper2-rust` stays at 1.3.0. 2.x finds crossings in another way and leaves spikes in 2D unions.
+  It is a patched copy, `vendor/clipper2-rust`: 1.3.0 can fill a small hole of a union (its `PATCH.md`).
 - C++ on arm64 fuses multiply-adds and Rust does not, so last digits differ. To compare, build the
   C++ with `-ffp-contract=off`.
 - `manifold-rust` ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other

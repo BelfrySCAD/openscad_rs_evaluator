@@ -10,6 +10,8 @@ members = [
 # Not the Python and web modules: they need a Python and a WebAssembly target to build.
 default-members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator", "crates/openscad_rs_evaluator_cli"]
 
+exclude = ["vendor"]
+
 [workspace.package]
 version = "1.75.0"
 edition = "2021"
