@@ -200,8 +200,8 @@ fn ImportModuleContext__X3dAppliesTransformsDefUseAndCcw() {
     );
     let r = import_text("hand.x3d", x3d);
     assert_near!(r.volume, 13.5, 1e-9);
-    assert_near!(r.min_x(), 10, 1e-9);   // the scaled cube
-    assert_near!(r.max_x(), 53, 1e-9);   // the tetrahedron
+    assert_near!(r.min_x(), 10, 1e-9); // the scaled cube
+    assert_near!(r.max_x(), 53, 1e-9); // the tetrahedron
     assert!(any_contains(&r.messages, "skipped what is not a mesh: 1 Box"));
 }
 
@@ -391,9 +391,7 @@ fn soup_amf(objects: &[Vec<Tri>]) -> String {
     for tris in objects {
         let points: String = tris.iter().flatten().map(|p| amf_vertex(*p)).collect();
         let faces: String = (0..tris.len()).map(|i| amf_triangle([3 * i, 3 * i + 1, 3 * i + 2])).collect();
-        amf += &format!(
-            "<object id=\"1\"><mesh><vertices>{points}</vertices><volume>{faces}</volume></mesh></object>"
-        );
+        amf += &format!("<object id=\"1\"><mesh><vertices>{points}</vertices><volume>{faces}</volume></mesh></object>");
     }
     amf + "</amf>"
 }
@@ -666,11 +664,13 @@ fn ImportModuleContext__MeshWeldObjectBoundaryRule() {
 // drops out, leaving the closed cube (as OpenSCAD has it).
 #[test]
 fn ImportModuleContext__OffDuplicatedVerticesAndATriangleDegenerateAfterWelding() {
-    let r = import_text("dup.off",
-                                  "OFF\n16 13 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n0 0 1\n1 0 1\n1 1 1\n0 1 1\n0 0 0\n1 0 \
+    let r = import_text(
+        "dup.off",
+        "OFF\n16 13 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n0 0 1\n1 0 1\n1 1 1\n0 1 1\n0 0 0\n1 0 \
                                       0\n1 1 0\n0 1 0\n0 0 1\n1 0 1\n1 1 1\n0 1 1\n3 0 11 2\n3 8 2 1\n3 4 13 6\n3 12 \
                                       6 7\n3 0 9 5\n3 8 5 4\n3 1 10 6\n3 9 6 5\n3 2 11 7\n3 10 7 6\n3 3 8 4\n3 11 4 \
-                                      7\n3 0 8 1\n");
+                                      7\n3 0 8 1\n",
+    );
     assert_near!(r.volume, 1.0, 1e-9);
     assert!(!any_contains(&r.messages, "not a closed solid"));
 }
@@ -693,8 +693,11 @@ fn ImportModuleContext__UnsupportedExtensionErrors() {
 
 #[test]
 fn ImportModuleContext__MissingFileArgumentErrors() {
-    assert_eq!(import_failure("import();"), "ERROR: Unsupported file format while trying to import file '\"\"', \
-        import() at line 1");
+    assert_eq!(
+        import_failure("import();"),
+        "ERROR: Unsupported file format while trying to import file '\"\"', \
+        import() at line 1"
+    );
 }
 
 const TETRA_FACES: &str = "3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n";
@@ -878,13 +881,15 @@ fn MeshPrecision__PolyhedronKeepsCoordinatesFloatWouldRound() {
     // 0.1 + 0.2 style values a float cannot hold: at float32 these two
     // vertices would land on the same coordinate and the solid would
     // degenerate. In doubles they stay apart.
-    let e = eval_src(r#"
+    let e = eval_src(
+        r#"
         polyhedron(
             points = [[0,0,0],[10.000000123,0,0],[10.000000123,10,0],[0,10,0],
                       [0,0,10],[10.000000123,0,10],[10.000000123,10,10],[0,10,10]],
             faces  = [[1,2,3,0],[7,6,5,4],[4,5,1,0],
                       [5,6,2,1],[6,7,3,2],[7,4,0,3]]);
-    "#);
+    "#,
+    );
     assert!(!(e.bodies.is_empty()));
     let mesh = e.bodies[0].solid().get_mesh_gl64(-1);
     let max_x = mesh.vert_properties.iter().step_by(mesh.num_prop as usize).fold(0.0, |a: f64, b| a.max(*b));
@@ -958,8 +963,10 @@ fn ImportRepair__WhatRepairCannotFixIsReported() {
 fn ImportModuleContext__NonFiniteVertexIsNamedByManifoldsStatus() {
     let r = import_text("inf.off", "OFF\n4 4 0\n0 0 0\n1 0 0\n0 1 0\ninf 0 1\n3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n");
     assert_eq!(r.messages.len(), 1);
-    assert!(r.messages[0].contains("WARNING: import: mesh is not a closed solid (NonFiniteVertex); drawing the \
-        object as an open surface"));
+    assert!(r.messages[0].contains(
+        "WARNING: import: mesh is not a closed solid (NonFiniteVertex); drawing the \
+        object as an open surface"
+    ));
 }
 
 // The warnings name a Manifold status by its enumerator, since Manifold's
@@ -1068,8 +1075,10 @@ fn MeshImport__ObjSlashedFaceIndicesShortVertexAndBadIndex() {
     // is skipped, one warning per bad index, as OpenSCAD 2026.11 does.
     let r = load_text(load_obj, "range.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\nf 0 1 2\nf -4 1 2\nf 1 2 3\n");
     assert_eq!(r.tris.len(), 1);
-    assert_eq!(r.warnings, ["line 4: index 9 out of range", "line 5: index 0 out of range",
-                                                    "line 6: index -4 out of range"]);
+    assert_eq!(
+        r.warnings,
+        ["line 4: index 9 out of range", "line 5: index 0 out of range", "line 6: index -4 out of range"]
+    );
 }
 
 // #344: tabs separate fields; a negative index counts back from the last
@@ -1180,7 +1189,7 @@ fn MeshImport__X3dReadsTheLessCommonMarkup() {
     let m = load_text(load_x3d, "odd.x3d", x3d);
     assert_eq!(m.tris.len(), 2);
     assert_eq!(m.verts.len(), 6);
-    assert_eq!(m.verts[0], [5.0, 0.0, 0.0]);  // translated, not rotated
+    assert_eq!(m.verts[0], [5.0, 0.0, 0.0]); // translated, not rotated
     assert_eq!(m.verts[2], [5.0, 1.0, 0.0]);
     assert_eq!(m.warnings.len(), 1);
     assert_eq!(m.warnings[0], "skipped what is not a mesh: 1 ExternProtoDeclare, 1 Inline");
@@ -1222,7 +1231,7 @@ fn MeshImport__VrmlReadsTheLessCommonForms() {
     let m = load_text(load_vrml, "odd.wrl", wrl);
     assert_eq!(m.tris.len(), 2);
     assert_eq!(m.verts[0], [1.0, 0.5, 0.0]);
-    assert_eq!(m.tris[0], [0, 2, 1]);  // ccw FALSE flips it
+    assert_eq!(m.tris[0], [0, 2, 1]); // ccw FALSE flips it
     assert_eq!(m.tris[1], [3, 4, 5]);
     assert_eq!(m.warnings.len(), 1);
     assert_eq!(m.warnings[0], "skipped what is not a mesh: 1 Inline");

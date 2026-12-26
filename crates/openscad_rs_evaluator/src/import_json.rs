@@ -89,3 +89,30 @@ pub fn load_json(path: &str) -> Result<Value, String> {
     let read = Reader { depth: 0, too_deep: &too_deep }.deserialize(&mut json);
     read.map_err(|e| if too_deep.get() { crate::value::value_too_deep().to_string() } else { e.to_string() })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::fmt_value;
+
+    fn load(name: &str, text: &str) -> Result<Value, String> {
+        let path = std::env::temp_dir().join(format!("oscad_rs_json_{}_{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let read = load_json(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        read
+    }
+
+    #[test]
+    fn repeated_keys_nulls_and_what_follows() {
+        let v = load("mixed", "\u{feff}{\"b\": 1, \"a\": null, \"b\": [2]} rest").unwrap();
+        assert_eq!(fmt_value(&v), "{ b : [2], a : undef }");
+    }
+    #[test]
+    fn a_file_that_nests_too_deep_is_refused() {
+        let nested = |n: usize| "[".repeat(n) + &"]".repeat(n);
+        assert!(load("deep", &nested(1000)).is_ok());
+        assert_eq!(load("deeper", &nested(1001)).unwrap_err(), "a list or object nested more than 1000 levels deep");
+        assert!(load("deepest", &"[".repeat(5_000_000)).is_err());
+    }
+}

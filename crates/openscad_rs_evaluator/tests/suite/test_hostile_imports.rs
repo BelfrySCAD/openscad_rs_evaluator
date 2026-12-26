@@ -17,9 +17,7 @@ fn svg(path: &str) -> Result<SvgImport, String> {
     load_svg(path, &Default::default())
 }
 fn dxf_entities(blocks: &str, entities: &str) -> String {
-    format!(
-        "0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
-    )
+    format!("0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n")
 }
 
 #[test]
@@ -67,7 +65,8 @@ fn HostileImports__DxfBlocksInsertingEachOtherTwiceAreRefused() {
 fn HostileImports__ThreeMfComponentsDoublingAtEveryLevelAreRefused() {
     let mut objects = String::from(
         r#"<object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>
-           <vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>"#,
+           <vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>
+           </object>"#,
     );
     for k in 2..=50 {
         let part = format!("<component objectid=\"{}\"/>", k - 1);
@@ -177,8 +176,18 @@ fn HostileImports__SvgLargeDoctypeSubsetIsReadWithoutRecursion() {
 #[test]
 fn HostileImports__SvgUseClonesOfALargeGroupAreRefused() {
     let (circles, uses) = ("<circle r='1'/>".repeat(2000), "<use xlink:href='#d'/>".repeat(30000));
-    let text = format!(
-        "{SVG} xmlns:xlink='http://www.w3.org/1999/xlink'><defs><g id='d'>{circles}</g></defs>{uses}</svg>"
-    );
+    let text =
+        format!("{SVG} xmlns:xlink='http://www.w3.org/1999/xlink'><defs><g id='d'>{circles}</g></defs>{uses}</svg>");
     assert!(load_error(svg, "clones.svg", text).contains("expands to more than"));
+}
+
+// Not in the C++ tests: the Clipper crate panics on what is past its range.
+#[test]
+fn HostileImports__SvgStrokePastTheRangeOfTheGridIsRefused() {
+    for points in ["0,0 1e999,5 3,3", "0,0 -1e300,5", "3e10,0 4e10,5"] {
+        let text = format!("{SVG}><polyline points='{points}'/></svg>");
+        assert_eq!(load_error(svg, "range.svg", text), "Values exceed permitted range");
+    }
+    let text = format!("{SVG}><polyline points='0,0 5,5' stroke-width='1e300'/></svg>");
+    assert_eq!(load_error(svg, "wide.svg", text), "Values exceed permitted range");
 }
