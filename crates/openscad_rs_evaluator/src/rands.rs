@@ -15,9 +15,6 @@ struct Mt19937 {
 impl Mt19937 {
     const N: usize = 624;
 
-    const fn new() -> Self {
-        Mt19937 { state: [0; Self::N], at: usize::MAX }
-    }
     fn seed(&mut self, seed: u32) {
         self.state[0] = seed;
         for i in 1..Self::N {
@@ -49,7 +46,7 @@ impl Mt19937 {
         (low + f64::from(self.next()) * TWO_32) / (TWO_32 * TWO_32)
     }
 }
-static GENERATOR: Mutex<Mt19937> = Mutex::new(Mt19937::new());
+static GENERATOR: Mutex<Mt19937> = Mutex::new(Mt19937 { state: [0; Mt19937::N], at: usize::MAX });
 
 /// Turns a seed into a whole number, all of its bits counting.
 fn seed_hash(x: f64) -> i64 {

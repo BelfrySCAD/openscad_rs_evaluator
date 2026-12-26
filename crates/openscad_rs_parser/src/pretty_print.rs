@@ -43,9 +43,8 @@ fn assigns(list: &Assignments, indent: usize, w: usize) -> Vec<String> {
 }
 fn argument(arg: &Node, indent: usize, w: usize) -> String {
     match &arg.data {
-        NodeData::PositionalArgument(a) => expr(&a.expr, indent, w),
         NodeData::NamedArgument(a) => format!("{}={}", a.name.name, expr(&a.expr, indent, w)),
-        _ => arg.to_string(),
+        _ => expr(&arg.as_::<PositionalArgument>().expr, indent, w),
     }
 }
 fn arguments(list: &[NodeRef], indent: usize, w: usize) -> Vec<String> {
@@ -82,12 +81,7 @@ fn multiline_args(head: &str, args: &[String], indent: usize, w: usize) -> Strin
             Some(l) => *l += &format!("  {comment}"),
             None => lines.push(inner.clone() + comment),
         }
-        if rest.is_empty() {
-            let l = lines.last_mut().unwrap();
-            *l = terminate(l, end);
-        } else {
-            lines.push(terminate(rest, end)); // already indented
-        }
+        lines.push(terminate(rest, end)); // already indented
     }
     format!("{head}(\n{}\n{})", join(&lines, "\n"), pad(indent))
 }
@@ -345,7 +339,6 @@ fn instantiation(node: &Node, indent: usize, w: usize, prefix: &str) -> String {
         line
     };
     match &node.data {
-        D::Assignment(_) => statement(node, indent, w),
         // Stacked modifiers print outermost first, as written.
         D::Modifier(n) => instantiation(&n.child, indent, w, &format!("{prefix}{}", operator_symbol(node.kind()))),
         D::ModularCall(n) => {
@@ -374,7 +367,7 @@ fn instantiation(node: &Node, indent: usize, w: usize, prefix: &str) -> String {
             let gap = if yes.starts_with(" {") { " ".into() } else { format!("\n{}", pad(indent)) };
             format!("{start}if ({}){yes}{gap}else{}", n.condition, child(&n.false_branch, indent, w))
         }
-        _ => format!("{start}{node};"),
+        _ => statement(node, indent, w), // an assignment
     }
 }
 

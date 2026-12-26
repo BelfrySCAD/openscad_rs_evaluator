@@ -551,10 +551,9 @@ fn weld_contours(mut contours: Contours) -> Contours {
         let mut c: Vec<Vec2> = path.iter().map(|p| Vec2::new(p.x as f64, p.y as f64)).collect();
         drop_straight_corners(&mut c);
         drop_spikes(&mut c);
-        if c.len() >= 3 {
-            welded.push(c);
-        }
+        welded.push(c);
     }
+    welded.retain(|c| c.len() >= 3);
     welded
 }
 fn by_x(a: &Vec2, b: &Vec2) -> std::cmp::Ordering {
@@ -659,4 +658,43 @@ pub fn generate_roof(
         return Ok(vec![]);
     }
     Ok(vec![ev.tag_generated(body, node, param(params, "color"))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(p: &[(f64, f64)]) -> Vec<Vec2> {
+        p.iter().map(|&(x, y)| Vec2::new(x, y)).collect()
+    }
+    #[test]
+    fn a_loop_that_names_its_start_twice_is_filled_once() {
+        let mut mesh = RoofMesh::new(1.0);
+        let l: Vec<usize> = at(&[(0., 0.), (1., 0.), (0., 1.)]).into_iter().map(|p| mesh.vertex(p, 0.0)).collect();
+        mesh.fill(&[vec![l[0], l[1]]], true); // no area
+        assert!(mesh.triangles.is_empty());
+        mesh.fill(&[vec![l[0], l[1], l[2], l[0]]], true);
+        assert_eq!(mesh.triangles.into_iter().collect::<Vec<_>>(), [[0, 1, 2]]);
+    }
+    #[test]
+    fn spikes_go() {
+        let mut c = at(&[(0., 0.), (8., 0.), (12., 0.), (8., 0.), (8., 8.)]);
+        drop_spikes(&mut c);
+        assert_eq!(c, at(&[(0., 0.), (8., 0.), (8., 8.)]));
+        let mut c = at(&[(0., 0.), (8., 0.), (8., 4.), (8., 1.), (0., 8.)]);
+        drop_spikes(&mut c);
+        assert_eq!(c, at(&[(0., 0.), (8., 0.), (8., 1.), (0., 8.)]));
+    }
+    #[test]
+    fn an_outline_of_nothing_has_no_grid_and_no_roof() {
+        let flat = |c: &[(f64, f64)]| Section::raw(vec![at(c)]);
+        assert_eq!(grid_contours(&flat(&[(0., 0.)]), 4), (vec![], 1.0));
+        // One that ends where it starts, and one that is only a line.
+        let closed = flat(&[(0., 0.), (1., 0.), (1., 1.), (0., 0.)]);
+        assert_eq!(grid_contours(&closed, 4).0, [at(&[(0., 0.), (16., 0.), (16., 16.)])]);
+        let line = flat(&[(0., 0.), (1., 0.)]);
+        assert!(grid_contours(&line, 4).0.is_empty());
+        assert!(voronoi_roof(&line, 12.0, 2.0).unwrap().is_empty());
+        assert!(straight_roof(&line).unwrap().is_empty());
+    }
 }

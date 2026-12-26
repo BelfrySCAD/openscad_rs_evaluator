@@ -141,10 +141,10 @@ fn minkowski_2d(a: &Section, b: &Section) -> Section {
                 swept.push(flat_hull(&ends));
             }
         }
-        Section::batch(OpType::Add, &swept).translate(shift)
+        Section::batch(&swept).translate(shift)
     };
     let sums: Vec<Section> = convex_pieces(b).iter().filter(|p| p.len() >= 3).map(sum_with).collect();
-    Section::batch(OpType::Add, &sums)
+    Section::batch(&sums)
 }
 
 /// Any vertex of a solid; the origin for an empty one.
@@ -210,7 +210,11 @@ pub fn generate_minkowski_difference(
     node: &NodeRef,
 ) -> EvalResult<Vec<ColoredBody>> {
     let split = split_by_role(flatten_bodies(children));
-    let wear = |a: &Solid, b: &Solid| a.minkowski_difference(b).into();
+    // C++ gives the other one when the first is empty.
+    let wear = |a: &Solid, b: &Solid| {
+        let nothing = a.is_empty() && a.status() == MeshError::NoError;
+        if nothing { b.clone() } else { a.minkowski_difference(b).into() }
+    };
     let left = fold_solids(ev, &split.foreground, node, "minkowski_difference", wear);
     Ok(with_others(left.into_iter().collect(), split))
 }
@@ -317,10 +321,6 @@ pub fn generate_mesh_repair(
                     ev.warn(&format!("{text} ({}); geometry left unchanged", error_name(e)), pos);
                 }
             }
-        }
-        if report.unfilled_holes > 0 {
-            let text = "hole(s) left open -- a crack too narrow to fill needs a larger tolerance to weld shut instead";
-            ev.warn(&format!("mesh_repair: {} {text}", report.unfilled_holes), pos);
         }
     }
     Ok(bodies)

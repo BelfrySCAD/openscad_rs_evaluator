@@ -9,6 +9,9 @@ A Rust port of `openscad_cpp_evaluator` 1.75.0 (commit `709755b`) and `openscad_
   file does not repeat it. When the two differ, the Rust one is wrong, except where listed below.
 - Every C++ test has a Rust test of the same name: `TEST(Suite, Name)` is `Suite__Name` in the file
   of the same name in `tests/suite/`. Never loosen one to make it pass.
+- Tests that are only in Rust are `Corners__*`, `Cli__*`, `OddFonts__*` and the ones inside `src/`. What
+  they expect is what the C++ program says. `ODD_FONTS_KEEP=DIR` keeps the made-up fonts, to run C++ on
+  them with `OPENSCAD_FONT_PATH=DIR`.
 - No C or C++ dependency.
 
 ## How a script runs
@@ -47,5 +50,8 @@ A Rust port of `openscad_cpp_evaluator` 1.75.0 (commit `709755b`) and `openscad_
 - `manifold-rust` ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other
   triangles.
 - `text()`: a few fonts kern or hint a little differently (`harfrust`, `skrifa`).
+- `mesh_repair()`: where holes share a corner, C++ takes either way round (`multimap::find`) and Rust
+  the first. The holes can be filled in another way.
+- `roof()` of an outline that crosses itself or has points a hair apart can come out in another way.
 - `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
 - `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap` has no Rust test: there is no such pool.

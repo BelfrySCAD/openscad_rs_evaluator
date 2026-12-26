@@ -202,12 +202,15 @@ mod tests {
             ("0x.8", 0.5, 4, false),
             ("infinityx", f64::INFINITY, 8, false),
             ("0x1p-1074", 5e-324, 9, false),
+            ("0x12345678901234567", 2.0988295476557332e+19, 19, false),
+            ("0x.123456789012345678", 0.07111111110140983, 21, false),
             ("0x1p2000", f64::INFINITY, 8, true),
             ("0x1p99999999999", f64::INFINITY, 15, true),
         ] {
             let n = strtod(s.as_bytes());
             assert_eq!((n.value, n.used, n.out_of_range), (value, used, out_of_range), "{s}");
         }
+        assert_eq!(stod("1e999"), Err("stod: out of range".into()));
         assert_eq!(strtod(b"nan(12)x").used, 7);
         assert_eq!(strtod(b"nan(12").used, 3);
         assert_eq!(stoi(" -12x"), Ok((-12, 4)));

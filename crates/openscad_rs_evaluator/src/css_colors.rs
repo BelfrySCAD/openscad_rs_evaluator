@@ -76,9 +76,3 @@ pub fn parse_color(text: &str) -> Option<[f64; 4]> {
     let channel = |c: u8| if exact { f64::from(c) / 255.0 } else { f64::from(f32::from(c) / 255.0) };
     Some([r, g, b, 255].map(channel))
 }
-
-/// White for a name that is none.
-pub fn css_color(name: &str, alpha: f64) -> [f64; 4] {
-    let [r, g, b, _] = parse_color(name).unwrap_or([1.0; 4]);
-    [r, g, b, alpha]
-}

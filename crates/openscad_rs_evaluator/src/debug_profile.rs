@@ -183,11 +183,10 @@ impl Evaluator {
         let Some(p) = &mut self.profiler else { return };
         let elapsed = h.start.elapsed().as_secs_f64();
         let own = elapsed - p.child_time.pop().unwrap_or(0.0);
-        if let Some(site) = p.sites.get_mut(&h.site) {
-            site.self_time += own;
-            if !h.reentry {
-                site.cumulative_time += elapsed;
-            }
+        let site = p.sites.get_mut(&h.site).expect("its call was counted");
+        site.self_time += own;
+        if !h.reentry {
+            site.cumulative_time += elapsed;
         }
         if !h.reentry {
             p.active.remove(&h.site);

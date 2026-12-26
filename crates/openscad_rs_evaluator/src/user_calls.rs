@@ -229,11 +229,10 @@ impl Evaluator {
         }
     }
     fn exit_decl(&mut self, decl: &NodeRef) {
-        if let Some(i) = self.active_decls.iter().rposition(|(d, _)| Arc::ptr_eq(d, decl)) {
-            self.active_decls[i].1 -= 1;
-            if self.active_decls[i].1 == 0 {
-                self.active_decls.remove(i);
-            }
+        let i = self.active_decls.iter().rposition(|(d, _)| Arc::ptr_eq(d, decl)).expect("it was entered");
+        self.active_decls[i].1 -= 1;
+        if self.active_decls[i].1 == 0 {
+            self.active_decls.remove(i);
         }
     }
     /// `counted`: the call nests native code, of which there may be only so much.
@@ -285,9 +284,8 @@ impl Evaluator {
         self.exit_user_call(h);
     }
     pub(crate) fn exit_user_call(&mut self, h: UserCallHandle) {
-        if let Some(frame) = self.call_stack.pop() {
-            self.exit_decl(&frame.decl);
-        }
+        let frame = self.call_stack.pop().expect("a running call");
+        self.exit_decl(&frame.decl);
         self.module_call_depth -= (h.kind == FrameKind::Module) as usize;
         self.native_call_depth -= h.counted as usize;
         if let Some(p) = h.profile {
@@ -455,10 +453,7 @@ impl Evaluator {
 
     /// Calls a builtin module that a variable holds.
     pub(crate) fn call_builtin_value(&mut self, name: &SharedString, call: &Call, ctx: &EvalContext) -> EvalResult<()> {
-        let Some(f) = resolve_fn(name) else {
-            self.warn_unknown_module(name, call.node());
-            return Ok(());
-        };
+        let f = resolve_fn(name).expect("a builtin module");
         self.call_name_overrides.push((call.node().clone(), name.clone()));
         let r = self.call_builtin_module(f as ResolveFn, name, call, ctx);
         self.call_name_overrides.pop();
@@ -489,17 +484,12 @@ impl Evaluator {
         let mut inner = caller.child_ctx(CtxOverrides::default());
         inner.via_children = true;
         let passes = |k: &str| k.starts_with('$') && k != "$children" && k != "$parent_modules";
-        if ctx.dyn_.0.same_storage(&inner.dyn_.0) {
-            let merge = |src: &DynEntry, dst: Option<&DynEntry>| DynEntry {
-                value: src.value.clone(),
-                explicit: dst.is_some_and(|d| d.explicit),
-            };
-            ctx.dyn_.0.copy_visible_to(&inner.dyn_.0, passes, merge);
-        } else {
-            for (k, v) in ctx.dyn_.items().into_iter().filter(|(k, _)| passes(k)) {
-                inner.dyn_.set(&k, v);
-            }
-        }
+        // Every context of a run has the same storage of $-variables.
+        let merge = |src: &DynEntry, dst: Option<&DynEntry>| DynEntry {
+            value: src.value.clone(),
+            explicit: dst.is_some_and(|d| d.explicit),
+        };
+        ctx.dyn_.0.copy_visible_to(&inner.dyn_.0, passes, merge);
         for (k, v) in ctx.let_.dollar_items() {
             inner.let_.set(&k, v);
         }

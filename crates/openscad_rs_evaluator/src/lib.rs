@@ -72,3 +72,8 @@ pub const VERSION: [u32; 3] = [
     number(env!("CARGO_PKG_VERSION_MINOR")),
     number(env!("CARGO_PKG_VERSION_PATCH")),
 ];
+
+#[test]
+fn a_version_part_is_read_as_a_number() {
+    assert_eq!([number("0"), number("7"), number("175")], [0, 7, 175]);
+}

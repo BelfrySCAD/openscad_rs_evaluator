@@ -29,20 +29,10 @@ fn cell_of(p: Vec3, size: f64) -> Cell {
     [p.x, p.y, p.z].map(|c| (c / size).floor() as i64)
 }
 
-/// A mesh with, for each vertex, the one it is merged with.
 struct Part {
     mesh: MeshGL64,
-    same: Vec<usize>,
 }
 impl Part {
-    fn new(solid: &Solid) -> Part {
-        let mesh = solid.get_mesh_gl64(-1);
-        let mut same: Vec<usize> = (0..mesh.num_vert()).collect();
-        for (from, to) in mesh.merge_from_vert.iter().zip(&mesh.merge_to_vert) {
-            same[*from as usize] = *to as usize;
-        }
-        Part { mesh, same }
-    }
     fn at(&self, v: usize) -> Vec3 {
         point_of(&self.mesh, v).into()
     }
@@ -54,8 +44,8 @@ impl Part {
     /// were.
     fn grow(&self, solid: &Solid, moves: &[bool], eps: f64, moved_from: &mut PointMap) -> Solid {
         // The normals of the faces around a vertex, each weighed by its angle there.
-        let mut normals = vec![Vec3::default(); self.same.len()];
-        for t in self.tris().filter(|t| t.iter().any(|v| moves[self.same[*v]])) {
+        let mut normals = vec![Vec3::default(); self.mesh.num_vert()];
+        for t in self.tris().filter(|t| t.iter().any(|v| moves[*v])) {
             let p = t.map(|v| self.at(v));
             let face = cross(p[1] - p[0], p[2] - p[0]);
             let len = length(face);
@@ -65,15 +55,12 @@ impl Part {
             for k in 0..3 {
                 let (a, b) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
                 let (len_a, len_b) = (length(a), length(b));
-                if len_a != 0.0 && len_b != 0.0 {
-                    let angle = (dot(a, b) / (len_a * len_b)).clamp(-1.0, 1.0).acos();
-                    normals[self.same[t[k]]] += face / len * angle;
-                }
+                let angle = (dot(a, b) / (len_a * len_b)).clamp(-1.0, 1.0).acos();
+                normals[t[k]] += face / len * angle;
             }
         }
         let mut move_to = PointMap::default();
-        for (v, same) in self.same.iter().enumerate().filter(|(_, same)| moves[**same]) {
-            let n = normals[*same];
+        for (v, n) in normals.into_iter().enumerate().filter(|(v, _)| moves[*v]) {
             let len = length(n);
             if len != 0.0 {
                 let was = point_of(&self.mesh, v);
@@ -277,14 +264,14 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
         if before.is_empty() && after.is_empty() {
             continue;
         }
-        let part = Part::new(&parts[i]);
-        let mut moves = vec![false; part.same.len()];
+        let part = Part { mesh: parts[i].get_mesh_gl64(-1) };
+        let mut moves = vec![false; part.mesh.num_vert()];
         for t in part.tris() {
             let points = t.map(|v| part.at(v));
             let bounds = box_of(points[0], points[1], points[2]);
             let in_any = |boxes: &[Box3]| boxes.iter().any(|b| b.does_overlap_box(&bounds));
             if in_any(&before) && grid.touches(points, reach) {
-                t.iter().for_each(|v| moves[part.same[*v]] = true);
+                t.iter().for_each(|v| moves[*v] = true);
             }
             if in_any(&after) {
                 grid.add(points, reach);
@@ -308,4 +295,42 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
         return Solid::from_mesh64(&mesh);
     }
     Solid::from(restored.as_original()).simplify(10.0 * eps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mesh(points: &[Point], tris: &[u64]) -> MeshGL64 {
+        MeshGL64 { num_prop: 3, vert_properties: points.concat(), tri_verts: tris.to_vec(), ..Default::default() }
+    }
+    #[test]
+    fn a_triangle_without_area_has_no_say_in_where_a_vertex_goes() {
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let part = Part { mesh: mesh(&points, &[0, 1, 2, 0, 1, 3]) };
+        let solid = Solid::default();
+        let mut moved_from = PointMap::default();
+        part.grow(&solid, &[true; 4], 0.5, &mut moved_from);
+        let mut from: Vec<Point> = moved_from.values().copied().collect();
+        from.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(from, [points[0], points[2], points[1]]); // the last is in no face
+        assert_eq!(moved_from[&key([0.0, 0.0, 0.5])], points[0]);
+
+        moved_from.clear();
+        part.grow(&solid, &[false; 4], 0.5, &mut moved_from);
+        assert!(moved_from.is_empty());
+    }
+    #[test]
+    fn a_new_vertex_goes_to_the_nearest_restored_one() {
+        let was = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]];
+        let moved = [[0.0, 0.0, 0.1], [0.5, 0.0, 0.1]];
+        let moved_from: PointMap = moved.iter().zip(was).map(|(m, w)| (key(*m), w)).collect();
+        let whole = Box3 { min: Vec3::new(-1.0, -1.0, -1.0), max: Vec3::new(1.0, 1.0, 1.0) };
+        for (x, to) in [(0.1, was[0]), (0.4, was[1])] {
+            let mut m = mesh(&[moved[0], moved[1], [x, 0.0, 0.0]], &[0, 1, 2]);
+            let undo = restore(&mut m, &moved_from, &BoxIndex::new(whole, vec![whole], 1.0));
+            assert_eq!(m.vert_properties, [was[0], was[1], to].concat());
+            assert_eq!(undo, [(0, moved[0]), (1, moved[1]), (2, [x, 0.0, 0.0])]);
+        }
+    }
 }

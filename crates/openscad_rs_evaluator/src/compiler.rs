@@ -271,10 +271,9 @@ impl<'a> Compiler<'a> {
     }
     /// A debugger may stop at `node` before instruction `at`.
     fn mark_stop(&mut self, at: usize, node: &NodeRef) {
-        if let Some(ins) = self.out.get_mut(at) {
-            self.chunk.stop_sites.push(StopSite { node: node.clone(), next: ins.stop_site });
-            ins.stop_site = self.chunk.stop_sites.len() as i32 - 1;
-        }
+        let ins = &mut self.out[at];
+        self.chunk.stop_sites.push(StopSite { node: node.clone(), next: ins.stop_site });
+        ins.stop_site = self.chunk.stop_sites.len() as i32 - 1;
     }
     /// The names declared since `first` go out of scope. They came into it when first stored.
     fn close_slot_ranges(&mut self, first: usize, start_pc: usize) {
@@ -327,9 +326,8 @@ impl<'a> Compiler<'a> {
         match node.kind() {
             NodeKind::TernaryOp | NodeKind::EchoOp | NodeKind::AssertOp => true,
             NodeKind::PrimaryCall => self.out.last().is_some_and(|call| match call.op {
-                Op::CallFnTail | Op::CallDynamic | Op::CallDynamicTail => true,
                 Op::CallFn => self.chunk.calls[call.a as usize].callee == Callee::User,
-                _ => false,
+                _ => true,
             }),
             _ => false,
         }
@@ -456,10 +454,10 @@ impl<'a> Compiler<'a> {
                     self.expr(&a.body, locals, tail);
                 }
             },
-            NodeData::RenderExpression(r) => {
-                self.wrap(WrapKind::Measure, "render", node, &r.children, false, locals.flatten().collect());
+            _ => {
+                let children = &node.as_::<RenderExpression>().children;
+                self.wrap(WrapKind::Measure, "render", node, children, false, locals.flatten().collect());
             }
-            _ => unreachable!("{:?} is not an expression", node.kind()),
         }
     }
 
@@ -992,6 +990,11 @@ impl<'a> Compiler<'a> {
             self.emit_at(Op::CallModule, self.chunk.module_calls.len() - 1, 0, stmt);
             return;
         }
+        if name == "children" {
+            let n = self.native_statement(stmt);
+            self.emit_at(Op::CallChildren, n, 0, stmt);
+            return;
+        }
         let (Some(resolve), Some(kind)) = (resolve_fn(name), builtin_kind(name)) else {
             let n = self.native_statement(stmt);
             self.emit_at(Op::CallModuleValue, n, 0, stmt);
@@ -1006,11 +1009,6 @@ impl<'a> Compiler<'a> {
             "projection" => WrapKind::Projection,
             "offset" => WrapKind::Offset,
             "roof" => WrapKind::Roof,
-            "children" => {
-                let n = self.native_statement(stmt);
-                self.emit_at(Op::CallChildren, n, 0, stmt);
-                return;
-            }
             "union" | "difference" | "intersection" => {
                 let site = self.csg_site(kind, stmt, true);
                 self.emit_at(Op::PushCsgWrap, site, 0, stmt);

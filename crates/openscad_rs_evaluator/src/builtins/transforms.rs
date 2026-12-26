@@ -198,8 +198,7 @@ pub fn transform_params(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> E
             "scale" => scale_matrix(ev, &args, pos),
             "mirror" => mirror_matrix(ev, &args, pos),
             "rotate" => rotate_matrix(ev, &args, pos),
-            "multmatrix" => multmatrix_matrix(&args),
-            _ => IDENTITY,
+            _ => multmatrix_matrix(&args),
         };
         let finite = m.iter().flatten().all(|e| e.is_finite());
         if !finite {
@@ -238,8 +237,8 @@ fn resize(ev: &mut Evaluator, b: &mut ColoredBody, size: &[f64; 3], auto: &[bool
         let lead = usize::from(size[1] != 0.0 && size[1] > size[0]);
         let [x, y] = resize_scale([extent.x, extent.y], size, auto, lead);
         *section = section.transform(&Mat2x3::from_cols(Vec2::new(x, 0.0), Vec2::new(0.0, y), Vec2::new(0.0, 0.0)));
-    } else if let Some(body) = &b.body {
-        let extent = body.bounding_box().size();
+    } else {
+        let extent = b.body.as_ref().map(|body| body.bounding_box().size()).unwrap_or_default();
         let lead = (1..3).fold(0, |lead, i| if size[i] > size[lead] { i } else { lead });
         let [x, y, z] = resize_scale([extent.x, extent.y, extent.z], size, auto, lead);
         let mut scale = NO_TURN;
@@ -258,12 +257,8 @@ fn transform_solid(b: &mut ColoredBody, m: &Mat3x4) {
     }
 }
 fn transform_mesh(mesh: &mut MeshGL, m: &Mat3x4) {
-    let stride = mesh.num_prop as usize;
-    if stride < 3 {
-        return;
-    }
-    for v in mesh.vert_properties.chunks_mut(stride) {
-        let [x, y, z, ..] = v else { break };
+    for v in mesh.vert_properties.chunks_mut(mesh.num_prop as usize) {
+        let [x, y, z, ..] = v else { unreachable!("a vertex has a place") };
         let p = m.x * f64::from(*x) + m.y * f64::from(*y) + m.z * f64::from(*z) + m.w;
         (*x, *y, *z) = (p.x as f32, p.y as f32, p.z as f32);
     }
@@ -323,7 +318,7 @@ pub fn generate_transform(
     for b in &mut bodies {
         if b.section.is_some() {
             transform_flat(ev, b, &m, *name == "translate");
-        } else if b.body.is_some() {
+        } else {
             transform_solid(b, &m);
             if let Some(mesh) = &mut b.raw_mesh {
                 transform_mesh(Arc::make_mut(mesh), &m);

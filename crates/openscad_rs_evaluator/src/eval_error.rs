@@ -89,6 +89,7 @@ pub fn relative_to(path: &str, base: &str) -> String {
     let (p, b) = (PathBuf::from(utf8_path::weakly_canonical(path)), PathBuf::from(utf8_path::weakly_canonical(base)));
     let (p, b): (Vec<Component>, Vec<Component>) = (p.components().collect(), b.components().collect());
     let shared = p.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    #[cfg(windows)] // on another drive
     if shared == 0 {
         return path.into();
     }

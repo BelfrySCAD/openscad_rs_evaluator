@@ -115,4 +115,10 @@ mod tests {
         assert_eq!(load("deeper", &nested(1001)).unwrap_err(), "a list or object nested more than 1000 levels deep");
         assert!(load("deepest", &"[".repeat(5_000_000)).is_err());
     }
+    #[test]
+    fn the_library_can_say_what_it_expected() {
+        let reader = Reader { depth: 0, too_deep: &Cell::new(false) };
+        let e: serde_json::Error = serde::de::Error::invalid_type(serde::de::Unexpected::Bytes(b""), &reader);
+        assert_eq!(e.to_string(), "invalid type: byte array, expected a value");
+    }
 }

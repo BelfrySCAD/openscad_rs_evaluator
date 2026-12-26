@@ -3,12 +3,12 @@ use crate::utf8_path::*;
 /// Lower-cased where the file system ignores case, so /ETC/passwd matches too.
 fn comparable(p: &str) -> String {
     let mut s = p.to_string();
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         s = s.replace('\\', "/");
     }
-    if cfg!(any(windows, target_os = "macos")) {
-        s.make_ascii_lowercase();
-    }
+    #[cfg(any(windows, target_os = "macos"))]
+    s.make_ascii_lowercase();
     while s.len() > 1 && s.ends_with('/') {
         s.pop();
     }
@@ -25,21 +25,22 @@ fn protected_places() -> Vec<String> {
             places.extend(dirs.iter().map(|d| join(&root, d)));
         }
     };
-    let home = getenv(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    if cfg!(windows) {
+    let home = getenv(HOME_VAR);
+    #[cfg(windows)]
+    {
         under(Some(getenv("SystemRoot").unwrap_or("C:\\Windows".into())), &["System32/config"]);
         under(
             getenv("LOCALAPPDATA"),
             &["Google/Chrome/User Data", "Microsoft/Edge/User Data", "BraveSoftware", "BelfrySCAD/logs"],
         );
         under(getenv("APPDATA"), &["Mozilla", "Microsoft/Credentials", "Microsoft/Protect", "gcloud"]);
-    } else {
-        under(
-            Some("/".into()),
-            &["etc", "proc", "sys", "dev", "boot", "root", "var/db", "var/root", "Library/Keychains",
-              "System/Library/Keychains"],
-        );
     }
+    #[cfg(not(windows))]
+    under(
+        Some("/".into()),
+        &["etc", "proc", "sys", "dev", "boot", "root", "var/db", "var/root", "Library/Keychains",
+          "System/Library/Keychains"],
+    );
     under(
         home.clone(),
         &[

@@ -76,9 +76,6 @@ impl Solid {
     pub fn from_mesh64(m: &MeshGL64) -> Solid {
         fit_box(Manifold::from_mesh_gl64(m)).into()
     }
-    pub fn from_mesh(m: &MeshGL) -> Solid {
-        fit_box(Manifold::from_mesh_gl(m)).into()
-    }
     /// For a subtraction, the first less all the others.
     pub fn batch(op: OpType, mut parts: Vec<Solid>) -> Solid {
         match parts.len() {
@@ -109,10 +106,15 @@ impl Solid {
         self.with(OpType::Intersect, other)
     }
     pub fn transform(&self, m: &Mat3x4) -> Solid {
-        if let Some(Lazy::Moved(of, first)) = &*self.0.lazy.lock().unwrap() {
-            return Solid::lazy(Lazy::Moved(of.clone(), compose(*m, *first)));
+        let (of, m) = match &*self.0.lazy.lock().unwrap() {
+            Some(Lazy::Moved(of, first)) => (of.clone(), compose(*m, *first)),
+            _ => (self.clone(), *m),
+        };
+        // The library gives an empty mesh without an error for this one, which C++ does not.
+        if ![m.x, m.y, m.z, m.w].iter().all(|c| c.x.is_finite() && c.y.is_finite() && c.z.is_finite()) {
+            return Manifold::make_empty(MeshError::NonFiniteVertex).into();
         }
-        Solid::lazy(Lazy::Moved(self.clone(), *m))
+        Solid::lazy(Lazy::Moved(of, m))
     }
 
     /// The library keeps the box of the solid from before.
@@ -159,13 +161,9 @@ impl Solid {
         // A stack of its own: a chain of operations may be thousands deep.
         let mut todo = vec![self.clone()];
         while let Some(top) = todo.last().cloned() {
-            if top.is_built() {
-                todo.pop();
-                continue;
-            }
             let lazy = top.0.lazy.lock().unwrap();
             let Some(work) = &*lazy else {
-                drop(lazy); // built by another thread meanwhile
+                todo.pop(); // built already
                 continue;
             };
             let missing = |s: &Solid| match &*s.0.lazy.lock().unwrap() {
@@ -205,11 +203,11 @@ impl Solid {
     fn combine(op: OpType, keep: &[Solid], less: &[Solid]) -> Manifold {
         // C++ hands an operand's error on; an errored mesh is an empty one with a status.
         let leaf = |s: &Solid| {
-            let (mesh, transform) = match (s.0.mesh.get(), &*s.0.lazy.lock().unwrap()) {
-                (Some(m), _) => (m.as_impl().clone(), NO_TURN),
-                (None, Some(Lazy::Moved(of, m))) => (of.as_impl().clone(), *m),
-                _ => unreachable!("operands are built first"),
+            let (of, transform) = match &*s.0.lazy.lock().unwrap() {
+                Some(Lazy::Moved(of, m)) => (of.clone(), *m),
+                _ => (s.clone(), NO_TURN),
             };
+            let mesh = of.0.mesh.get().expect("operands are built first").as_impl().clone();
             LazyNode::leaf_node(CsgLeafNode { p_impl: Arc::new(mesh), transform })
         };
         let node = if less.is_empty() {
@@ -252,10 +250,7 @@ fn from_paths(p: &c2::PathsD) -> Section {
     Section::raw(p.iter().map(|c| c.iter().map(|p| Vec2::new(p.x, p.y)).collect()).collect())
 }
 fn contour_area(p: &[Vec2]) -> f64 {
-    if p.len() < 3 {
-        return 0.0;
-    }
-    let mut prev = p[p.len() - 1];
+    let mut prev = p.last().copied().unwrap_or_default();
     let mut sum = 0.0;
     for &c in p {
         sum += (prev.y + c.y) * (prev.x - c.x);
@@ -306,17 +301,12 @@ impl Section {
     pub fn meet(&self, o: &Section) -> Section {
         self.combine(c2::ClipType::Intersection, &to_paths(&o.0))
     }
-    /// For a subtraction, the first less all the others.
-    pub fn batch(op: OpType, parts: &[Section]) -> Section {
-        let Some((first, rest)) = parts.split_first() else { return Section::default() };
-        if rest.is_empty() {
-            return first.clone();
-        }
-        let all = || rest.iter().flat_map(|s| to_paths(&s.0)).collect();
-        match op {
-            OpType::Intersect => rest.iter().fold(first.clone(), |a, b| a.meet(b)),
-            OpType::Add => first.combine(c2::ClipType::Union, &all()),
-            OpType::Subtract => first.combine(c2::ClipType::Difference, &all()),
+    /// The union of all.
+    pub fn batch(parts: &[Section]) -> Section {
+        match parts {
+            [] => Section::default(),
+            [one] => one.clone(),
+            [first, rest @ ..] => first.combine(c2::ClipType::Union, &rest.iter().flat_map(|s| to_paths(&s.0)).collect()),
         }
     }
     /// A mirroring one turns each contour round, so outlines stay counter-clockwise.

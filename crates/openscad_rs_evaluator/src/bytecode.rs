@@ -273,8 +273,7 @@ pub struct CompiledChunk {
 pub fn assert_arguments(node: &Node) -> &[NodeRef] {
     match &node.data {
         NodeData::ArgsBody(a) => &a.arguments,
-        NodeData::ModularArgs(a) => &a.arguments,
-        _ => unreachable!("not an assert"),
+        _ => &node.as_::<ModularArgs>().arguments,
     }
 }
 pub fn arg_names(arguments: &[NodeRef]) -> Vec<Option<SharedString>> {

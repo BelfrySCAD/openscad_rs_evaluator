@@ -1,7 +1,5 @@
 use crate::common::*;
 
-const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-
 /// A scratch home holding a private key and an ordinary library, with the
 /// home variable pointed at it for the test's duration.
 struct ScratchHome {
@@ -60,4 +58,14 @@ fn ReadPolicy__ASymlinkIsJudgedByWhereItLeads() {
     let pipe = home.at("lib/pipe.scad");
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
     assert_eq!(script_read_refusal(&pipe), "it is not a regular file");
+}
+
+#[test]
+fn ReadPolicy__AHomeThatIsNoneOrEndsInASlash() {
+    let home = ScratchHome::new();
+    for odd in ["", "no-such-home/"] {
+        std::env::set_var(HOME_VAR, odd);
+        assert_eq!(script_read_refusal(&home.at("lib/ok.scad")), "");
+        assert_ne!(script_read_refusal("/etc/hosts"), "");
+    }
 }

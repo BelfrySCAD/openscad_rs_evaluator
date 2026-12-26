@@ -81,11 +81,6 @@ impl From<String> for Value {
         Value::Str(v.into())
     }
 }
-impl From<SharedString> for Value {
-    fn from(v: SharedString) -> Self {
-        Value::Str(v)
-    }
-}
 impl From<Vec<Value>> for Value {
     fn from(v: Vec<Value>) -> Self {
         Value::list(v)

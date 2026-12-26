@@ -70,6 +70,9 @@ pub fn lexically_normal(path: &str) -> String {
     out
 }
 
+/// The variable that names the user's home.
+pub const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 pub fn getenv(name: &str) -> Option<String> {
     std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
@@ -101,7 +104,7 @@ mod tests {
     fn normal_paths() {
         for (a, b) in [
             ("/a/./b/../c", "/a/c"), ("/..", "/"), ("a/..", "."), ("a/b/", "a/b/"), ("/a/b/.", "/a/b/"),
-            ("../x", "../x"), ("/a/b/..", "/a/"), ("a//b", "a/b"),
+            ("../x", "../x"), ("/a/b/..", "/a/"), ("a//b", "a/b"), ("", ""), ("../../x", "../../x"),
         ] {
             assert_eq!(lexically_normal(a), b, "{a}");
         }
@@ -112,5 +115,7 @@ mod tests {
         assert_eq!(weakly_canonical("."), here);
         assert_eq!(weakly_canonical(""), here);
         assert_eq!(weakly_canonical("./no-such-dir/x"), here + "/no-such-dir/x");
+        assert_eq!(weakly_canonical("no-such-dir/x/"), "no-such-dir/x/");
+        assert!(absolute("x").ends_with("/x") && Path::new(&absolute("x")).is_absolute());
     }
 }

@@ -31,7 +31,7 @@
 //! The rest -- where the page goes, what a filter selects, how shapes are filled and joined -- was
 //! worked out from what OpenSCAD makes of files, not from its source.
 
-use crate::geom::{take_range_error, OpType, Polygons, Section, Vec2, RANGE_ERROR};
+use crate::geom::{take_range_error, Polygons, Section, Vec2, RANGE_ERROR};
 use crate::import_text::*;
 use crate::segments::Discretizer;
 use crate::trig::{atan2_deg, cos_deg, sin_deg, tan_deg};
@@ -872,7 +872,7 @@ fn fill(shapes: &[Vec<Path>]) -> Load<Polygons> {
         Section::new(&contours, FillRule::EvenOdd)
     };
     take_range_error(); // forget one from before
-    let all = Section::batch(OpType::Add, &shapes.iter().map(fill_one).collect::<Vec<_>>());
+    let all = Section::batch(&shapes.iter().map(fill_one).collect::<Vec<_>>());
     if take_range_error() { Err(RANGE_ERROR.into()) } else { Ok(all.polygons().clone()) }
 }
 

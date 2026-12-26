@@ -285,7 +285,7 @@ fn add_polygon(
                 tri(mesh, t);
             }
         }
-        [_, _, _, _, _, ..] => {
+        _ => {
             // It is not flat: a fan from one of its corners could fold over, one from its middle cannot.
             let sum = ring.iter().map(|v| point(mesh, *v)).fold([0.0; 3], |s, p| [0, 1, 2].map(|x| s[x] + p[x]));
             let centre = add_vert(mesh, sum.map(|s| s / ring.len() as f64));
@@ -293,7 +293,6 @@ fn add_polygon(
                 tri(mesh, [v, ring[(i + 1) % ring.len()], centre]);
             }
         }
-        _ => {}
     }
 }
 
@@ -351,14 +350,12 @@ fn read_input<'a>(ev: &mut Evaluator, params: &'a CsgParams, node: &NodeRef) -> 
     }
 
     let iso = param(params, "isovalue");
-    let (mut from, mut to) = (f64::NEG_INFINITY, 0.0);
-    match (iso, numbers_or_inf(iso).as_deref()) {
-        (Value::Undef, _) => {}
-        (Value::Num(v), _) => to = *v,
-        (_, Some(&[a, b])) if b > a => (from, to) = (a, b),
+    let (from, to) = match (iso, numbers_or_inf(iso).as_deref()) {
+        (Value::Num(v), _) => (f64::NEG_INFINITY, *v),
+        (_, Some(&[a, b])) if b > a => (a, b),
         (_, Some([_, _])) => return Err("levelset(): isovalue range must be increasing"),
         _ => return Err("levelset(): isovalue must be a number or a [low, high] range"),
-    }
+    };
     let band = Band { lo: from, hi: to, invert: truthy(param(params, "invert")) };
 
     let edge = match edge_arg {
@@ -429,8 +426,10 @@ fn flat_levelset(ev: &mut Evaluator, input: &Input, node: &NodeRef) -> EvalResul
     }
     let (fx, fy) = match (&plane, &input.edge) {
         (Some(p), _) if own_samples => (p.len() as f64, p[0].len() as f64),
-        (_, Some(e)) => ((wx / e[0]).floor() + 1.0, (wy / e[1]).floor() + 1.0),
-        _ => unreachable!("a function has an edge"),
+        (_, e) => {
+            let e = e.as_ref().expect("a function has an edge");
+            ((wx / e[0]).floor() + 1.0, (wy / e[1]).floor() + 1.0)
+        }
     };
     if grid_too_big(&[fx + 2.0, fy + 2.0]) {
         return Ok(Err(TOO_MANY));
@@ -502,9 +501,10 @@ fn solid_levelset(ev: &mut Evaluator, input: &Input, node: &NodeRef) -> EvalResu
         field.as_ref().filter(|(_, s)| input.edge.as_ref().is_none_or(|e| axes.iter().all(|&a| same(e[a], s[a]))));
     let count = match (own_samples, &input.edge) {
         (Some((_, spacing)), _) => axes.map(|a| (width[a] / spacing[a]).round()),
-        // Never coarser than asked.
-        (None, Some(edge)) => axes.map(|a| (width[a] / edge[a] - 1e-9).ceil().max(1.0)),
-        _ => unreachable!("a function has an edge"),
+        (None, edge) => {
+            let edge = edge.as_ref().expect("a function has an edge");
+            axes.map(|a| (width[a] / edge[a] - 1e-9).ceil().max(1.0)) // never coarser than asked
+        }
     };
     if grid_too_big(&count.map(|c| c + 3.0)) {
         return Ok(Err(TOO_MANY));

@@ -31,20 +31,6 @@ pub struct FontMetrics {
     pub family: String,
     pub style: String,
 }
-impl Default for FontMetrics {
-    fn default() -> Self {
-        FontMetrics {
-            units_per_em: 1000.0,
-            ascent: 0.0,
-            descent: 0.0,
-            line_gap: 0.0,
-            y_max: 0.0,
-            y_min: 0.0,
-            family: String::new(),
-            style: String::new(),
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShapedGlyph {
     pub glyph: GlyphId,
@@ -300,9 +286,7 @@ impl UnscaledOutlineSink for Points {
         self.0.push(vec![]);
     }
     fn point(&mut self, x: i32, y: i32, flags: PointFlags) {
-        if let Some(c) = self.0.last_mut() {
-            c.push((x, y, flags));
-        }
+        self.0.last_mut().expect("a contour was started").push((x, y, flags));
     }
     fn end_contour(&mut self) {}
 }

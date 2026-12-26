@@ -224,7 +224,7 @@ pub fn module_reference(name: &str, scope: Option<ScopeId>, scopes: &ScopeTable)
     let mut c = Closure { scope, ..Default::default() };
     match decl.filter(|d| d.kind() == NodeKind::ModuleDeclaration) {
         Some(d) => c.module_decl = Some(d.clone()),
-        None if name != "children" && crate::dispatch::resolve_fn(name).is_some() => c.builtin_module = name.into(),
+        None if crate::dispatch::resolve_fn(name).is_some() => c.builtin_module = name.into(),
         None => return None,
     }
     Some(Rc::new(c))
@@ -632,10 +632,8 @@ impl Evaluator {
             return Ok(v);
         }
         if name.starts_with('$') {
-            if let Some(v) = ctx.dyn_.find(name) {
-                return Ok(v);
-            }
-            if let Some(v) = self.library_dollar_default(name, ctx)? {
+            let set = ctx.dyn_.find(name);
+            if let Some(v) = set.map_or_else(|| self.library_dollar_default(name, ctx), |v| Ok(Some(v)))? {
                 return Ok(v);
             }
         } else if name == "PI" {
@@ -717,7 +715,7 @@ impl Evaluator {
                 };
                 let mut failed = |e: Error| match e {
                     Error::Parse(_) => self.error(&format!("import: {e}"), node),
-                    e => EvalError::new(e.to_string()),
+                    e => EvalError::new(format!("ERROR: {e}")),
                 };
                 let mut nodes = get_program_from_file(path, false).map_err(&mut failed)?.nodes;
                 // The parser's own copy can sit in one place of the scope tree only.
@@ -821,7 +819,7 @@ impl Evaluator {
                     K::ExponentOp => x.powf(y),
                     K::BitwiseOrOp => (x as i64 | y as i64) as f64,
                     K::BitwiseAndOp => (x as i64 & y as i64) as f64,
-                    K::BitwiseShiftLeftOp | K::BitwiseShiftRightOp => {
+                    _ => {
                         let by = y as i64;
                         if !(0..64).contains(&by) {
                             self.warn(if by < 0 { "negative shift" } else { "shift too large" }, pos);
@@ -829,7 +827,6 @@ impl Evaluator {
                         }
                         (if kind == K::BitwiseShiftLeftOp { (x as i64) << by } else { x as i64 >> by }) as f64
                     }
-                    _ => unreachable!("not a binary operator: {}", kind.name()),
                 })
             }
             (K::AdditionOp, ..) => vec_add(a, b)?,

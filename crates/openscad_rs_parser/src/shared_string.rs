@@ -17,11 +17,6 @@ impl std::ops::Deref for SharedString {
         self.as_str()
     }
 }
-impl AsRef<str> for SharedString {
-    fn as_ref(&self) -> &str {
-        self
-    }
-}
 impl std::borrow::Borrow<str> for SharedString {
     fn borrow(&self) -> &str {
         self
@@ -34,11 +29,6 @@ impl From<&str> for SharedString {
 }
 impl From<String> for SharedString {
     fn from(s: String) -> Self {
-        s.as_str().into()
-    }
-}
-impl From<&String> for SharedString {
-    fn from(s: &String) -> Self {
         s.as_str().into()
     }
 }

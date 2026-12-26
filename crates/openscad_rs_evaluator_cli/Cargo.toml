@@ -17,3 +17,6 @@ openscad_rs_evaluator = { path = "../openscad_rs_evaluator" }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ctrlc = "3"
 rustyline = { version = "19", default-features = false }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

@@ -188,9 +188,6 @@ fn whitened_hull(pts: &[Vec3]) -> Solid {
         Vec3::new(dot(axes[0], q) / s[0], dot(axes[1], q) / s[1], dot(axes[2], q) / s[2])
     };
     let hull = Manifold::hull(&pts.iter().map(white).collect::<Vec<_>>());
-    if hull.is_empty() {
-        return hull.into();
-    }
     bare(&hull.transform(&Mat3x4 { x: axes[0] * s[0], y: axes[1] * s[1], z: axes[2] * s[2], w: c }))
 }
 
@@ -210,9 +207,6 @@ fn hull_checked(pts: &[Vec3]) -> Solid {
         }
         let merged: Vec<Vec3> = keys.iter().map(|k| Vec3::new(k[0] as f64, k[1] as f64, k[2] as f64) * q).collect();
         hull = whitened_hull(&merged);
-        if hull.is_empty() {
-            return hull;
-        }
         let planes = planes_of(&hull);
         // The library drops points within 1e-8 of a face on purpose.
         if merged.iter().all(|p| planes.iter().all(|(n, c)| dot(*p, *n) <= c + 1e-6 * scale)) {
@@ -440,14 +434,7 @@ impl<'a> Builder<'a> {
     }
     fn build(&self) -> Vec<Solid> {
         let jobs = self.plan();
-        let mut made = parallel_map(jobs.len(), |i| {
-            let m = self.make(&jobs[i]);
-            if m.is_empty() {
-                m
-            } else {
-                bare(&m)
-            }
-        });
+        let mut made = parallel_map(jobs.len(), |i| bare(&self.make(&jobs[i])));
         made.retain(|m| !m.is_empty());
         made
     }
@@ -546,9 +533,9 @@ impl<'a> Builder<'a> {
     }
     /// Whether a triangle moved out by `d`, inside the planes halfway to its neighbours, is inside out.
     fn vanishes(&self, t: usize) -> bool {
-        let bounds = sides(&self.t[t]).map(|(a, b, c)| {
+        let bounds = sides(&self.t[t]).map(|(a, b, _)| {
             let g = self.across(t, a, b);
-            let k = if self.is_convex(t, g, a, b) { self.n[g] - self.n[t] } else { self.away(t, a, b, c) };
+            let k = if self.is_convex(t, g, a, b) { self.n[g] - self.n[t] } else { self.away(t, a, b) };
             let k = normalize(k);
             (k, dot(k, self.v[a]))
         });
@@ -561,13 +548,8 @@ impl<'a> Builder<'a> {
         dot(cross(b - a, c - a), n) <= 0.0
     }
     /// In the plane of a triangle, square to its edge and away from its third corner.
-    fn away(&self, t: usize, a: usize, b: usize, c: usize) -> Vec3 {
-        let k = cross(self.n[t], self.v[b] - self.v[a]);
-        if dot(k, self.v[c] - self.v[a]) > 0.0 {
-            -k
-        } else {
-            k
-        }
+    fn away(&self, t: usize, a: usize, b: usize) -> Vec3 {
+        cross(self.v[b] - self.v[a], self.n[t])
     }
 
     // --- slabs ---
@@ -589,9 +571,9 @@ impl<'a> Builder<'a> {
         }
         for t in (0..self.t.len()).filter(|t| !done[*t]) {
             let mut outline = self.t[t].map(|v| self.v[v]).to_vec();
-            for (a, b, c) in sides(&self.t[t]) {
+            for (a, b, _) in sides(&self.t[t]) {
                 if !self.is_convex(t, self.across(t, a, b), a, b) {
-                    let k = normalize(self.away(t, a, b, c));
+                    let k = normalize(self.away(t, a, b));
                     outline.push(self.v[a] + k * self.e);
                     outline.push(self.v[b] + k * self.e);
                 }
@@ -690,9 +672,6 @@ impl<'a> Builder<'a> {
     /// Clips a mitered piece by the planes that bound the offset there though they do not meet at its
     /// own vertices.
     fn clip_far(&self, w: Solid, base: &[Vec3], pts: &[Vec3], reach: &[bool]) -> Solid {
-        if w.is_empty() {
-            return w;
-        }
         let tol = 1e-9 * self.scale;
         let mut planes = vec![];
         for j in (0..self.t.len()).filter(|j| reach[*j]) {
@@ -847,13 +826,11 @@ impl<'a> Builder<'a> {
             Job::Cap { pts, v } => {
                 let pv = self.v[*v];
                 let mut cap = hull_checked(pts);
-                if !cap.is_empty() {
-                    // The true corner always holds the ball, a hull of a few points of it may not.
-                    let planes = planes_of(&cap);
-                    let outside = |p: Vec3| planes.iter().any(|(n, c)| dot(p, *n) > c + 1e-9 * self.scale);
-                    if self.ball_at(pv).any(outside) {
-                        cap = hull_checked(&pts.iter().copied().chain(self.ball_at(pv)).collect::<Vec<_>>());
-                    }
+                // The true corner always holds the ball, a hull of a few points of it may not.
+                let planes = planes_of(&cap);
+                let outside = |p: Vec3| planes.iter().any(|(n, c)| dot(p, *n) > c + 1e-9 * self.scale);
+                if self.ball_at(pv).any(outside) {
+                    cap = hull_checked(&pts.iter().copied().chain(self.ball_at(pv)).collect::<Vec<_>>());
                 }
                 let cap = clip_planes(cap, &normals(*v), pv, self.d);
                 self.clip_far(cap, &[pv], pts, &self.reach(&self.vert_faces[*v]))
@@ -1184,4 +1161,79 @@ pub fn offset3d(m: &Solid, d: f64, mode: Offset3DMode, segs: i32) -> Solid {
     let mut mesh = mesh_of(&offset_centred(&bare(&m.translate(-c)), d, mode, segs.max(3) as usize));
     mesh.v.iter_mut().for_each(|v| *v += c);
     from_mesh(&mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+    const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+    const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+    #[test]
+    fn what_has_no_answer_gives_none() {
+        assert!(solve3([X, X, Y], [1.0; 3]).is_none());
+        assert_eq!(solve3([X, Y, Z], [1.0, 2.0, 3.0]), Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(toward(X, X, 1.0), X);
+        assert_eq!(toward(ZERO, X * 4.0, 1.0), X);
+    }
+    #[test]
+    fn a_hull_needs_four_points_that_are_not_flat() {
+        assert!(hull_checked(&[ZERO, X, Y]).is_empty());
+        assert!(hull_checked(&[ZERO, X, Y, Y]).is_empty());
+        assert_eq!(hull_checked(&[ZERO, X, Y, X + Y]).volume(), 0.0);
+        assert!((hull_checked(&[ZERO, X, Y, Z]).volume() - 1.0 / 6.0).abs() < 1e-12);
+    }
+    #[test]
+    fn a_mesh_with_too_little_of_it_is_not_convex() {
+        let mesh = Mesh { v: vec![ZERO, X, Y], t: vec![[0, 1, 2], [0, 1, 1]] };
+        assert!(!is_convex_solid(&mesh));
+        // Nor has a triangle without area a normal.
+        let b = Builder::new(&mesh, 1.0, Offset3DMode::Round, 8, false);
+        assert_eq!(b.n, [Z, ZERO]);
+    }
+    #[test]
+    fn a_vanished_face_is_reached_with_all_round_it() {
+        let boxed = |x, y, z| Solid::from(Manifold::cube(Vec3::new(x, y, z), false));
+        let mesh = mesh_of(&boxed(3.0, 3.0, 1.0).plus(&boxed(1.0, 3.0, 3.0)));
+        let mut b = Builder::new(&mesh, 1.0, Offset3DMode::Delta, 8, false);
+        let faces = |b: &Builder, seen: Vec<bool>| {
+            seen.iter().zip(&b.flat).filter(|(s, _)| **s).map(|(_, f)| *f).collect::<HashSet<_>>()
+        };
+        let at = |n: Vec3, off: f64| (0..b.t.len()).find(|t| b.n[*t] == n && b.off[*t] == off).unwrap();
+        let (top, end) = (at(Z, 3.0), at(X, 3.0));
+        let step = at(Z, 1.0);
+        assert_eq!(faces(&b, b.reach(&[end])), HashSet::from([b.flat[end]]));
+        // The step touches the end and the two sides, and is not convex to the wall.
+        b.gone = HashSet::from([b.flat[step]]);
+        let seen = faces(&b, b.reach(&[end]));
+        assert_eq!(seen.len(), 4);
+        assert!(seen.contains(&b.flat[step]) && !seen.contains(&b.flat[top]));
+        // A plane that the piece starts beyond does not cut it.
+        let all = vec![true; b.t.len()];
+        let far = [Vec3::new(9.0, 9.0, 9.0)];
+        assert_eq!(b.clip_far(boxed(1.0, 1.0, 1.0), &far, &far, &all).volume(), 1.0);
+    }
+    #[test]
+    fn a_piece_that_the_union_lost_is_found() {
+        let cube = Solid::from(Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
+        assert_eq!(lost_pieces(&[cube.clone()], &Solid::default(), true, 1e-9), [0]);
+        assert!(lost_pieces(&[cube.clone()], &cube, true, 1e-9).is_empty());
+    }
+    #[test]
+    fn a_shell_away_from_the_solid_is_left_out() {
+        let cube = Solid::from(Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
+        let away = cube.transform(&Mat3x4 { w: Vec3::new(9.0, 0.0, 0.0), ..NO_TURN });
+        assert_eq!(clean_shells(cube.clone().plus(&away), &cube, Vec::new, 1.0).volume(), 1.0);
+    }
+    #[test]
+    fn corners_that_are_not_those_of_the_offset_make_no_hull() {
+        let cube = mesh_of(&Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
+        let piece = |size: f64| Solid::from(Manifold::cube(Vec3::new(size, size, size), true));
+        assert!(convex_offset(&cube, &[], 1.0).is_none());
+        assert!(convex_offset(&cube, &[piece(9.0)], 1.0).is_none());
+        let right = piece(3.0).transform(&Mat3x4 { w: Vec3::new(0.5, 0.5, 0.5), ..NO_TURN });
+        assert!((convex_offset(&cube, &[right], 1.0).unwrap().volume() - 27.0).abs() < 1e-9);
+    }
 }

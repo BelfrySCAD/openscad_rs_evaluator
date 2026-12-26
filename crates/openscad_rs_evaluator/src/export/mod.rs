@@ -131,7 +131,7 @@ fn join_meshes<'a>(meshes: impl IntoIterator<Item = &'a MeshGL>) -> MeshGL {
 }
 /// All 3D geometry as one mesh, and the numbers of the parts that are open. Solids are united: side by
 /// side, two that touch would each bring the shared face. An open surface cannot be, and is added as it is.
-fn merge_bodies(bodies: &[ColoredBody]) -> Option<(MeshGL, Vec<usize>)> {
+fn merge_bodies(bodies: &[ColoredBody]) -> (MeshGL, Vec<usize>) {
     let (mut solids, mut loose, mut open) = (vec![], vec![], vec![]);
     for (i, b) in bodies.iter().enumerate().filter(|(_, b)| !b.is_modifier_ghost()) {
         if let Some(raw) = &b.raw_mesh {
@@ -144,10 +144,7 @@ fn merge_bodies(bodies: &[ColoredBody]) -> Option<(MeshGL, Vec<usize>)> {
         }
     }
     let united = (!solids.is_empty()).then(|| union_welded(solids).get_mesh_gl(-1));
-    if united.is_none() && loose.is_empty() {
-        return None;
-    }
-    Some((join_meshes(united.iter().chain(loose)), open))
+    (join_meshes(united.iter().chain(loose)), open)
 }
 
 /// Lower case, with its dot; empty when the file name has none.
@@ -188,7 +185,7 @@ pub fn export_model(path: &str, bodies: &[ColoredBody], opts: &ExportOptions) ->
         format!("part {n} is not a closed solid; its surface is written as-is, and most slicers will reject it.")
     };
     if matches!(&*ext, ".stl" | ".off") {
-        let (mut mesh, open) = merge_bodies(bodies).ok_or(NO_GEOMETRY)?;
+        let (mut mesh, open) = merge_bodies(bodies);
         warnings.extend(open.into_iter().map(open_warning));
         if opts.strip_slivers {
             let (stripped, report) = strip_slivers(&mesh);

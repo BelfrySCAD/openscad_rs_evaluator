@@ -53,10 +53,8 @@ impl Evaluator {
     }
     pub(crate) fn warn_unexpected_builtin_args(&mut self, node: &NodeRef) {
         let Some(call) = Call::try_new(node) else { return };
-        if let Some(declared) = builtin_param_names(&self.call_name(&call)) {
-            let order = builtin_positional_params(&call.name.name);
-            self.warn_unexpected_args(declared, &call.arguments, order);
-        }
+        let Some(declared) = builtin_param_names(&self.call_name(&call)) else { return };
+        self.warn_unexpected_args(declared, &call.arguments, builtin_positional_params(&call.name.name));
     }
 
     pub(crate) fn call_builtin_module(
@@ -76,9 +74,6 @@ impl Evaluator {
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         let children = self.tree_stack.pop().unwrap_or_default();
         let params = params?;
-        if name == "children" {
-            return self.splice_module_children(children, rands_before, node);
-        }
         let kind = builtin_kind(name).expect("a builtin module");
         let mut n = CsgNode::new(params, children);
         n.profile_script_ms = profiled.then_some(elapsed);

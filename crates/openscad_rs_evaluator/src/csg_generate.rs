@@ -100,9 +100,7 @@ impl Evaluator {
                 if let Some(key) = self.node_cache_key(c)? {
                     cache.touch(&key);
                     if c.kind == "offset" || keeps_bodies_for_csg(c) {
-                        if let Some(hit) = cache.get(&key) {
-                            c.bodies.replace(hit.bodies);
-                        }
+                        c.bodies.replace(cache.get(&key).map(|hit| hit.bodies).unwrap_or_default());
                         // For an offset() the answer depends on the bodies.
                         if !keeps_bodies_for_csg(c) {
                             c.bodies.take();
@@ -116,19 +114,10 @@ impl Evaluator {
     }
 
     pub(crate) fn generate_nodes(&mut self, tree: &[CsgRef]) -> EvalResult<()> {
-        // Whatever happens, who was collecting warnings goes on, with these among them.
-        let outer = self.warn_capture.take();
-        if outer.is_some() {
-            self.warn_capture = Some(vec![]);
-        }
         let saved_hull = self.inside_hull;
         let r = tree.iter().try_for_each(|top| self.generate_node(top));
         self.inside_hull = saved_hull;
-        let new = self.warn_capture.take();
-        self.warn_capture = outer.map(|mut o| {
-            o.extend(new.into_iter().flatten());
-            o
-        });
+        self.warn_capture = None; // An error leaves it.
         r
     }
     fn generate_node(&mut self, top: &CsgRef) -> EvalResult<()> {

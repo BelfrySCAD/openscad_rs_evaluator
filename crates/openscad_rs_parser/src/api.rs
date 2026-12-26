@@ -38,16 +38,12 @@ fn format_syntax_error(e: SyntaxError, code: &[u8], origin: &str, source_map: Op
         combined = map.get_combined_string().as_bytes();
     }
     let mut out = format!("Syntax error in {origin} at line {line}, column {column}:");
-    if let Some(text) = combined.split(|c| *c == b'\n').nth((line - 1).max(0) as usize).filter(|_| line >= 1) {
-        out += &format!("\n{}", String::from_utf8_lossy(text));
-        let before = &text[..((column - 1).max(0) as usize).min(text.len())];
-        let caret = before.iter().fold(0, |col, c| if *c == b'\t' { (col / 8 + 1) * 8 } else { col + 1 });
-        out += &format!("\n{}^", " ".repeat(caret)); // a `{:caret$}` width stops at 65535
-    }
-    if !e.reason.is_empty() {
-        out += &format!("\n{}", e.reason);
-    }
-    out
+    let text = combined.split(|c| *c == b'\n').nth((line - 1).max(0) as usize).unwrap_or_default();
+    out += &format!("\n{}", String::from_utf8_lossy(text));
+    let before = &text[..((column - 1).max(0) as usize).min(text.len())];
+    let caret = before.iter().fold(0, |col, c| if *c == b'\t' { (col / 8 + 1) * 8 } else { col + 1 });
+    out += &format!("\n{}^", " ".repeat(caret)); // a `{:caret$}` width stops at 65535
+    out + "\n" + &e.reason
 }
 
 thread_local! {
@@ -127,18 +123,14 @@ fn resolve_includes(
     Ok(())
 }
 
+// ponytail: on Windows OpenSCAD asks the system where Documents is (OneDrive may move it);
+// this assumes %USERPROFILE%\Documents. Call SHGetFolderPathW when Windows is supported.
+const USER_LIBRARIES: &str =
+    if cfg!(any(windows, target_os = "macos")) { "Documents/OpenSCAD/libraries" } else { ".local/share/OpenSCAD/libraries" };
+
 /// Where the user's own libraries live: OpenSCAD's userLibraryPath().
 fn user_library_dir() -> Option<String> {
-    // ponytail: on Windows OpenSCAD asks the system where Documents is (OneDrive may move it);
-    // this assumes %USERPROFILE%\Documents. Call SHGetFolderPathW when Windows is supported.
-    let (home, dir) = if cfg!(windows) {
-        ("USERPROFILE", "Documents/OpenSCAD/libraries")
-    } else if cfg!(target_os = "macos") {
-        ("HOME", "Documents/OpenSCAD/libraries")
-    } else {
-        ("HOME", ".local/share/OpenSCAD/libraries")
-    };
-    getenv(home).map(|h| join(&h, dir))
+    getenv(HOME_VAR).map(|h| join(&h, USER_LIBRARIES))
 }
 
 /// The file this code was linked into: the CLI, or the Python extension in its package.
@@ -148,10 +140,8 @@ fn own_binary() -> Option<String> {
     // SAFETY: the address is this function's own, and `info` outlives the call. dladdr's name
     // points into the loader's tables, valid while this image is loaded.
     unsafe {
-        if libc::dladdr(own_binary as *const libc::c_void, &mut info) == 0 || info.dli_fname.is_null() {
-            return None;
-        }
-        Some(std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy().into_owned())
+        let known = libc::dladdr(own_binary as *const libc::c_void, &mut info) != 0 && !info.dli_fname.is_null();
+        known.then(|| std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy().into_owned())
     }
 }
 #[cfg(not(unix))]

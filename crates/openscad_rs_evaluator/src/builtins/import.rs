@@ -139,12 +139,12 @@ fn contours_to_value(contours: &Polygons) -> Value {
     Value::list(contours.iter().map(contour).collect())
 }
 fn value_to_contours(v: &Value) -> Polygons {
-    let point = |p: &Value| match p.as_list() {
-        Some(p) if p.len() >= 2 => Some(Vec2::new(to_double_lenient(&p[0]), to_double_lenient(&p[1]))),
-        _ => None,
+    let point = |p: &Value| {
+        let p = p.as_list().expect("contours_to_value made it");
+        Vec2::new(to_double_lenient(&p[0]), to_double_lenient(&p[1]))
     };
     let contours = v.as_list().into_iter().flat_map(|l| l.iter()).filter_map(Value::as_list);
-    contours.map(|c| c.iter().filter_map(point).collect()).collect()
+    contours.map(|c| c.iter().map(point).collect()).collect()
 }
 /// [points, faces]: each place once, in the order the faces use them.
 fn mesh_to_vnf(mesh: &LoadedMesh) -> Value {
@@ -292,8 +292,7 @@ pub fn generate_import(
             let color = value_to_color(param(params, "color"));
             return Ok(vec![ColoredBody { color, ..ColoredBody::flat(section) }]);
         }
-        "mesh" => return Ok(generate_mesh(ev, params, node)),
-        _ => {}
+        _ => return Ok(generate_mesh(ev, params, node)),
     }
     Ok(vec![])
 }

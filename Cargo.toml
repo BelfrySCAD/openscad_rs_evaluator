@@ -21,5 +21,9 @@ license = "MIT"
 [profile.dev]
 opt-level = 1
 
+# It checks itself for finite numbers in debug builds only, and works on without them, as Boost does.
+[profile.dev.package.boostvoronoi]
+debug-assertions = false
+
 [profile.release]
 debug = "line-tables-only"

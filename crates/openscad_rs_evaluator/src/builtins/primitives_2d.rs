@@ -148,9 +148,9 @@ pub fn resolve_2d(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalRes
 
 fn polygon(params: &CsgParams) -> Section {
     let list = |v: &Value| v.as_list().cloned().unwrap_or_default();
-    let point = |p: &Value| match list(p)[..] {
-        [Value::Num(x), Value::Num(y)] => Vec2::new(x, y),
-        _ => unreachable!("checked by read_polygon"),
+    let point = |p: &Value| {
+        let p = list(p); // read_polygon has seen to it that it is two numbers
+        Vec2::new(p[0].as_num().unwrap(), p[1].as_num().unwrap())
     };
     let points: SimplePolygon = list(param(params, "pts")).iter().map(point).collect();
     let contours = match param(params, "paths") {

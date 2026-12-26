@@ -38,9 +38,7 @@ pub fn terminal_input() -> Input {
         }
         let editor = editor.as_mut()?;
         let line = editor.readline(prompt).ok()?;
-        if !line.is_empty() {
-            let _ = editor.add_history_entry(&line);
-        }
+        let _ = editor.add_history_entry(&line); // not an empty one
         Some(line)
     })
 }
@@ -65,9 +63,7 @@ fn pause_on_interrupt(pause: &Arc<AtomicBool>) {
     // It fails where the handler is there already, which is as good.
     #[cfg(not(target_family = "wasm"))]
     let _ = ctrlc::set_handler(|| {
-        if let Some(pause) = &*PAUSE.lock().unwrap() {
-            pause.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        PAUSE.lock().unwrap().iter().for_each(|p| p.store(true, std::sync::atomic::Ordering::Relaxed));
     });
 }
 

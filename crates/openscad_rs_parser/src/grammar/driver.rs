@@ -28,6 +28,7 @@ enum Val {
     List(NodeList, u32),
 }
 
+#[derive(Debug)]
 struct Abort;
 type Action = Result<Val, Abort>;
 
@@ -53,10 +54,9 @@ pub fn parse(code: &[u8], origin: &str, strict_commas: bool) -> Result<NodeList,
         base: 0,
     };
     let result = p.run(&mut Lexer::new(code));
-    match (p.error, result) {
-        (Some(e), _) => Err(e),
-        (None, Ok(nodes)) => Ok(nodes),
-        (None, Err(Abort)) => unreachable!("an aborted parse reports why"),
+    match p.error {
+        Some(e) => Err(e),
+        None => Ok(result.expect("an aborted parse reports why")),
     }
 }
 
@@ -76,15 +76,12 @@ fn token_name(kind: i32) -> &'static str {
 fn syntax_error(state: i32, token: i32) -> String {
     let mut msg = format!("syntax error, unexpected {}", token_name(token));
     let n = PACT[state as usize] as i32;
-    if n != PACT_NINF {
-        let expected: Vec<i32> = (0.max(-n)..NTOKENS.min(LAST - n + 1))
-            .filter(|x| *x != YYerror && table(n + x, *x).is_some_and(|t| t != TABLE_NINF))
-            .collect();
-        if expected.len() <= 4 {
-            for (i, x) in expected.iter().enumerate() {
-                msg += if i == 0 { ", expecting " } else { " or " };
-                msg += token_name(*x);
-            }
+    let expected: Vec<i32> =
+        (0.max(-n)..NTOKENS.min(LAST - n + 1)).filter(|x| *x != YYerror && table(n + x, *x).is_some()).collect();
+    if expected.len() <= 4 {
+        for (i, x) in expected.iter().enumerate() {
+            msg += if i == 0 { ", expecting " } else { " or " };
+            msg += token_name(*x);
         }
     }
     msg
@@ -113,31 +110,25 @@ impl Parser {
                 return Ok(nodes);
             }
             let pact = PACT[state as usize] as i32;
-            let mut rule = DEFACT[state as usize] as i32;
+            let rule = DEFACT[state as usize] as i32;
             if pact != PACT_NINF {
                 let token = ahead.get_or_insert_with(|| lexer.next(|loc, msg| self.report(loc, msg)));
-                match table(pact + token.kind, token.kind) {
-                    Some(next) if next > 0 => {
-                        let token = ahead.take().unwrap();
-                        self.states.push(next);
-                        self.locs.push(token.loc);
-                        self.values.push(match token.text {
-                            Text::None => Val::None,
-                            Text::Str(s) => Val::Str(s),
-                            Text::Num(v) => Val::Num(v),
-                        });
-                        continue;
-                    }
-                    Some(TABLE_NINF) => rule = 0,
-                    Some(reduce) => rule = -reduce,
-                    None => {}
+                // This grammar's table holds shifts only: every reduction is a state's default.
+                if let Some(next) = table(pact + token.kind, token.kind) {
+                    let token = ahead.take().unwrap();
+                    self.states.push(next);
+                    self.locs.push(token.loc);
+                    self.values.push(match token.text {
+                        Text::None => Val::None,
+                        Text::Str(s) => Val::Str(s),
+                        Text::Num(v) => Val::Num(v),
+                    });
+                    continue;
                 }
             }
             if rule == 0 {
-                match &ahead {
-                    Some(t) => self.report(t.loc, syntax_error(state, t.kind)),
-                    None => self.report(Loc::default(), "syntax error".into()),
-                }
+                let t = ahead.as_ref().expect("a state without a default rule looks ahead");
+                self.report(t.loc, syntax_error(state, t.kind));
                 return Err(Abort);
             }
             self.reduce(rule)?;
@@ -221,15 +212,15 @@ impl Parser {
     fn append(&mut self, i: usize) -> Action {
         let (mut list, d) = self.list(1);
         let d = d.max(match self.val(i) {
-            Val::Node(n, d) => {
-                list.push(n);
-                d
-            }
             Val::List(mut l, d) => {
                 list.append(&mut l);
                 d
             }
-            _ => unreachable!(),
+            v => {
+                let Val::Node(n, d) = v else { unreachable!("${i} is a node or a list") };
+                list.push(n);
+                d
+            }
         });
         Ok(Val::List(list, d))
     }

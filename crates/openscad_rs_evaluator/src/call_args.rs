@@ -38,17 +38,7 @@ pub struct CallArgs {
     pub named: Vec<(SharedString, Value)>,
 }
 impl CallArgs {
-    pub fn clear(&mut self) {
-        self.positional.clear();
-        self.named.clear();
-    }
-    /// A second value for one place replaces the first.
-    pub fn set_positional(&mut self, pos: usize, v: Value) {
-        match self.positional.iter_mut().find(|(k, _)| *k == pos) {
-            Some((_, old)) => *old = v,
-            None => self.positional.push((pos, v)),
-        }
-    }
+    /// A second value for one name replaces the first.
     pub fn set_named(&mut self, name: &SharedString, v: Value) {
         match self.named.iter_mut().find(|(k, _)| k == name) {
             Some((_, old)) => *old = v,
@@ -111,12 +101,8 @@ impl CallArgs {
     pub fn from_value(v: &Value) -> CallArgs {
         let mut args = CallArgs::default();
         let Some(outer) = v.as_list().filter(|l| l.len() == 2) else { return args };
-        if let Some(items) = outer[0].as_list() {
-            args.positional = items.iter().cloned().enumerate().collect();
-        }
-        if let Some(o) = outer[1].as_object() {
-            args.named = o.items().to_vec();
-        }
+        args.positional = outer[0].as_list().map_or(vec![], |l| l.iter().cloned().enumerate().collect());
+        args.named = outer[1].as_object().map_or(vec![], |o| o.items().to_vec());
         args
     }
 }
@@ -129,8 +115,7 @@ pub fn param<'a>(params: &'a CsgParams, name: &str) -> &'a Value {
 pub fn arg_expr(arg: &Node) -> &NodeRef {
     match &arg.data {
         NodeData::NamedArgument(a) => &a.expr,
-        NodeData::PositionalArgument(a) => &a.expr,
-        _ => unreachable!("not an argument"),
+        _ => &arg.as_::<PositionalArgument>().expr,
     }
 }
 pub fn arg_name(arg: &Node) -> Option<&SharedString> {

@@ -115,8 +115,7 @@ fn attach_tri_colors(ev: &Evaluator, cb: &mut ColoredBody) {
 fn leaves(b: &ColoredBody, out: &mut Vec<ColoredBody>) {
     match &b.merged_from {
         Some(parts) => parts.iter().for_each(|p| leaves(p, out)),
-        None if b.body.is_some() => out.push(b.clone()),
-        None => {}
+        None => out.extend(b.body.is_some().then(|| b.clone())),
     }
 }
 /// A part of the first operand of a difference, cut by itself so that its cut faces take its own
@@ -131,17 +130,13 @@ fn finish_keep_minuend(ev: &mut Evaluator, parts: &[KeepPart]) -> Solid {
     for KeepPart { part, own } in parts {
         let Some(body) = &part.body else { continue };
         let mut mesh = body.get_mesh_gl64(-1);
-        if mesh.tri_verts.is_empty() {
-            continue;
-        }
         let mut remap = FxHashMap::default();
         for id in mesh.run_original_id.iter_mut().filter(|id| !own.contains(id)) {
             let old = *id;
             *id = *remap.entry(old).or_insert_with(|| {
                 let fresh = reserve_id();
-                if let Some(n) = ev.id_to_node.get(&old).cloned() {
-                    ev.id_to_node.insert(fresh, n);
-                }
+                let node = ev.id_to_node.get(&old).cloned();
+                ev.id_to_node.extend(node.map(|n| (fresh, n)));
                 if let Some(m) = ev.id_to_minter.get(&old).cloned() {
                     ev.note_minted(fresh, Some(&m));
                 }

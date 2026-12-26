@@ -251,19 +251,25 @@ pub fn expand_generic_family(family: &str) -> &'static [&'static str] {
 /// The font directories that exist, those of OPENSCAD_FONT_PATH last.
 pub fn system_font_dirs() -> Vec<PathBuf> {
     let env = |name| std::env::var_os(name).map(PathBuf::from);
+    #[cfg(not(windows))]
     let home = env("HOME").or_else(|| env("USERPROFILE")).filter(|h| !h.as_os_str().is_empty());
     let mut dirs: Vec<PathBuf> = vec![];
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         dirs.push("/System/Library/Fonts".into());
         dirs.push("/System/Library/Fonts/Supplemental".into());
         dirs.push("/Library/Fonts".into());
         dirs.push("/Network/Library/Fonts".into());
         dirs.extend(home.map(|h| h.join("Library/Fonts")));
-    } else if cfg!(windows) {
+    }
+    #[cfg(windows)]
+    {
         dirs.push(env("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()).join("Fonts"));
         let local = env("LOCALAPPDATA").filter(|p| !p.as_os_str().is_empty());
         dirs.extend(local.map(|p| p.join("Microsoft\\Windows\\Fonts")));
-    } else {
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
         dirs.push("/usr/share/fonts".into());
         dirs.push("/usr/local/share/fonts".into());
         // where Flatpak shows the fonts of the host
@@ -271,8 +277,8 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
         dirs.extend(home.iter().flat_map(|h| [h.join(".fonts"), h.join(".local/share/fonts")]));
     }
     if let Some(more) = env("OPENSCAD_FONT_PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        dirs.extend(more.to_string_lossy().split(sep).map(|p| PathBuf::from(trim(p))));
+        const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+        dirs.extend(more.to_string_lossy().split(SEPARATOR).map(|p| PathBuf::from(trim(p))));
     }
     dirs.retain(|d| d.is_dir());
     dirs

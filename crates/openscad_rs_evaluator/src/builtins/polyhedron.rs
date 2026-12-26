@@ -59,15 +59,8 @@ fn ear_clip(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     let points: Vec<Vec3> = face.iter().map(|i| verts[*i].into()).collect();
     let Some(flat) = flatten(&points) else { return emit_fan(out, face) };
     let n = face.len();
-    let area_under = |i: usize| {
-        let (a, b) = (flat[i], flat[(i + 1) % n]);
-        a.x * b.y - b.x * a.y
-    };
-    let twice_area: f64 = (0..n).map(area_under).sum();
+    // Seen along its own normal it is counter-clockwise.
     let mut left: Vec<usize> = (0..n).collect();
-    if twice_area < 0.0 {
-        left.reverse();
-    }
     let inside = |[a, b, c]: [usize; 3], p: usize| {
         [(a, b), (b, c), (c, a)].iter().all(|(from, to)| cross_at(flat[*from], flat[*to], flat[p]) > 1e-12)
     };

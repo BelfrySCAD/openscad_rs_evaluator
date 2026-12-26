@@ -486,6 +486,7 @@ name = "openscad_rs_evaluator_cli"
 version = "1.75.0"
 dependencies = [
  "ctrlc",
+ "libc",
  "openscad_rs_evaluator",
  "openscad_rs_parser",
  "rustyline",

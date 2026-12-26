@@ -557,9 +557,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             f.stack.push(Value::Closure(Rc::new(closure)));
         }
         Op::PatchClosureCapture => {
-            if let Some(trail) = f.slots[a].as_closure().and_then(|c| c.captured_let.as_ref()) {
-                trail.set(&chunk.names[ins.b as usize], f.slots[ins.c as usize].clone());
-            }
+            let trail = f.slots[a].as_closure().and_then(|c| c.captured_let.as_ref()).expect("a function literal");
+            trail.set(&chunk.names[ins.b as usize], f.slots[ins.c as usize].clone());
         }
         Op::Range => {
             let (step, end, start) = (f.pop(), f.pop(), f.pop());
@@ -1027,9 +1026,7 @@ fn wrap_params(
     if site.kind == WrapKind::Measure {
         let (_, inner) = resolve_arg_list(ev, &site.node.as_::<RenderExpression>().arguments, ctx)?;
         for (name, slot) in &site.captured_locals {
-            if let Some(v) = f.slots.get(*slot) {
-                inner.let_.set(name, v.clone());
-            }
+            inner.let_.set(name, f.slots[*slot].clone());
         }
         return Ok((CsgParams::new(), Some(inner)));
     }

@@ -4,7 +4,6 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 
 pub const PACT_NINF: i32 = -147;
-pub const TABLE_NINF: i32 = -1;
 pub const LAST: i32 = 670;
 pub const FINAL: i32 = 3;
 pub const NTOKENS: i32 = 61;

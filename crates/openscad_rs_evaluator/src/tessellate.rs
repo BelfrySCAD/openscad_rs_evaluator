@@ -1250,31 +1250,14 @@ impl Sweep {
     fn connect_left_degenerate(&mut self, up: usize, v: usize) -> Option<()> {
         let e = self.up(up);
         let v_edge = self.mesh.verts[v].edge;
-        if self.mesh.org_at(e) == self.at(v) {
-            self.mesh.splice(e, v_edge);
-            return Some(());
+        // Not at an end of it: vertices in one place are one event.
+        self.mesh.split_edge(e ^ 1);
+        if self.regions[up].fix_upper {
+            self.mesh.delete(self.mesh.onext(e));
+            self.regions[up].fix_upper = false;
         }
-        if self.mesh.dst_at(e) != self.at(v) {
-            self.mesh.split_edge(e ^ 1);
-            if self.regions[up].fix_upper {
-                self.mesh.delete(self.mesh.onext(e));
-                self.regions[up].fix_upper = false;
-            }
-            self.mesh.splice(v_edge, e);
-            return self.sweep_event(v);
-        }
-        let up = self.top_right_region(up);
-        let r = self.below(up);
-        let mut top_right = self.up(r) ^ 1;
-        let last = self.mesh.onext(top_right);
-        if self.regions[r].fix_upper {
-            self.delete_region(r);
-            self.mesh.delete(top_right);
-            top_right = self.mesh.oprev(last);
-        }
-        self.mesh.splice(v_edge, top_right);
-        let top_left = Some(last).filter(|e| self.mesh.goes_left(*e));
-        self.add_right_edges(up, self.mesh.onext(top_right), last, top_left, true)
+        self.mesh.splice(v_edge, e);
+        self.sweep_event(v)
     }
     /// The event has edges to the right only.
     fn connect_left_vertex(&mut self, v: usize) -> Option<()> {
@@ -1375,5 +1358,45 @@ impl Sweep {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verts(at: &[f32]) -> Vec<Vertex> {
+        let mut mesh = Mesh::default();
+        for _ in 0..at.len().div_ceil(2) {
+            mesh.make_edge();
+        }
+        let mut verts: Vec<Vertex> = mesh.verts.drain(1..).take(at.len()).collect();
+        verts.iter_mut().zip(at).for_each(|(v, x)| v.at = [*x, 0.0]);
+        verts
+    }
+    #[test]
+    fn numbers_without_an_answer_give_one_that_is_finite() {
+        assert_eq!(crossing(&mut [[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [4.0, 0.0]]), 2.0);
+        assert_eq!(angle([1.0, 1.0], [1.0, 1.0], [2.0, 1.0]), std::f32::consts::FRAC_PI_2);
+        assert_eq!(normal(&[[1.0; 3]; 4]), [0.0, 0.0, 1.0]);
+    }
+    #[test]
+    fn an_edge_is_not_spliced_to_itself() {
+        let mut mesh = Mesh::default();
+        let e = mesh.make_edge();
+        mesh.splice(e, e);
+        assert_eq!((mesh.onext(e), mesh.lnext(e)), (e, e ^ 1));
+    }
+    #[test]
+    fn the_queue_stays_in_order_and_gets_full() {
+        // As a heap: 0 over 10 and 1, 10 over 11 and 12, 1 over 2.
+        let mut v = verts(&[0.0, 10.0, 1.0, 11.0, 12.0, 2.0, 3.0]);
+        let mut q = Queue::new(&mut v, vec![]);
+        let handles: Vec<i32> = (0..7).map(|i| q.insert(&v, i).unwrap()).collect();
+        q.delete(&v, handles[3]); // the last, 3, takes the place under 10
+        let order: Vec<usize> = std::iter::from_fn(|| q.extract_min(&v)).collect();
+        assert_eq!(order, [0, 2, 5, 6, 1, 4]);
+        let room = (0..1000).take_while(|_| q.insert(&v, 0).is_some()).count();
+        assert_eq!(room, Queue::ROOM_FOR_CROSSINGS / 2);
     }
 }

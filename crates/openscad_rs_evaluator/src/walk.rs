@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 pub enum Visit<'a> {
     Node(&'a NodeRef),
-    /// A block: the statements in it are one scope.
+    /// A block: the statements in it are one scope. The walk always goes into it.
     Block(&'a [NodeRef]),
 }
 /// Where a walk goes from what it has just visited.
@@ -20,11 +20,8 @@ fn walk_all<'a>(nodes: impl IntoIterator<Item = &'a NodeRef>, visit: &mut Visito
     nodes.into_iter().try_for_each(|n| walk(n, visit))
 }
 fn walk_block(stmts: &[NodeRef], visit: &mut Visitor) -> ControlFlow<()> {
-    match visit(Visit::Block(stmts)) {
-        Next::Into => walk_all(stmts, visit),
-        Next::Past => ControlFlow::Continue(()),
-        Next::Stop => ControlFlow::Break(()),
-    }
+    visit(Visit::Block(stmts));
+    walk_all(stmts, visit)
 }
 /// Visits `n`, then everything under it in source order, but not the names in it that are no expressions.
 pub fn walk(n: &NodeRef, visit: &mut Visitor) -> ControlFlow<()> {
@@ -42,13 +39,11 @@ pub fn walk(n: &NodeRef, visit: &mut Visitor) -> ControlFlow<()> {
     }
     match &n.data {
         D::CommentLine(_) | D::BlankLine | D::CommentSpan(_) | D::Identifier(_) | D::StringLiteral(_)
-        | D::NumberLiteral(_) | D::BooleanLiteral(_) | D::UndefinedLiteral | D::Reference(_) | D::FileStatement(_) => {
-            ControlFlow::Continue(())
-        }
+        | D::NumberLiteral(_) | D::BooleanLiteral(_) | D::UndefinedLiteral | D::Reference(_) | D::FileStatement(_)
+        | D::ParameterDeclaration(_) => ControlFlow::Continue(()),
         D::RangeLiteral(n) => walk_all([&n.start, &n.end, &n.step], visit),
         D::PositionalArgument(n) => walk(&n.expr, visit),
         D::NamedArgument(n) => walk(&n.expr, visit),
-        D::ParameterDeclaration(n) => walk_all(&n.default_value, visit),
         D::Assignment(n) => walk(&n.expr, visit),
         D::CommentedExpr(n) => walk(&n.expr, visit),
         D::LetOp(n) => walk_all(values(&n.assignments).chain([&n.body]), visit),

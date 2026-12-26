@@ -63,7 +63,7 @@ fn eval_file(path: &str) -> UseEvaluated {
     UseEvaluated { ast, used: run.used, bodies, echoed }
 }
 /// What `main` says, run beside `files`.
-fn said(files: &[(&str, &str)], main: &str) -> Vec<String> {
+pub fn said(files: &[(&str, &str)], main: &str) -> Vec<String> {
     let dir = Dir::new();
     for (name, content) in files {
         dir.write(name, content);

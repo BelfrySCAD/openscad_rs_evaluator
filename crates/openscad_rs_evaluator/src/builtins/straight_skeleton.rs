@@ -211,9 +211,7 @@ impl StraightSkeleton {
         self.nodes[node].0
     }
     fn add_segment(&mut self, side: usize, from: usize, to: usize) {
-        if from != to {
-            self.faces[side].push((from, to));
-        }
+        self.faces[side].push((from, to));
     }
     fn make_vertex(&mut self, into: usize, out: usize, p: Vec2, born: usize) -> usize {
         let (a, b) = (&self.sides[into], &self.sides[out]);
@@ -419,9 +417,7 @@ impl StraightSkeleton {
                 continue;
             }
             if spokes[i].leaving {
-                if k < spokes.len() {
-                    open.push(i);
-                }
+                open.push(i);
             } else if let Some(o) = open.pop() {
                 (used[o], used[i]) = (true, true);
                 let z = self.make_vertex(spokes[i].side, spokes[o].side, p, at);
@@ -591,4 +587,33 @@ fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>) {
         }
     }
     out.push(kept);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loops_lose_what_encloses_nothing() {
+        let clean = |l: &[usize]| {
+            let mut out = vec![];
+            clean_loop(l.to_vec(), &mut out);
+            out
+        };
+        assert_eq!(clean(&[0, 1, 2, 2, 0]), [[0, 1, 2]]);
+        assert_eq!(clean(&[0, 1, 2, 3, 1]), [[1, 2, 3]]);
+        assert_eq!(clean(&[0, 1, 2, 1]), [[0; 3]; 0]);
+        // Two triangles that touch.
+        assert_eq!(clean(&[0, 1, 2, 0, 3, 4]), [[0, 1, 2], [0, 3, 4]]);
+    }
+    #[test]
+    fn an_outline_that_doubles_back_is_folded_first() {
+        let outline = |p: &[(f64, f64)]| vec![p.iter().map(|&(x, y)| Vec2::new(x, y) * 65536.0).collect()];
+        let square = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)];
+        let spike = [(0., 0.), (4., 0.), (4., 4.), (2., 4.), (2., 6.), (2., 4.), (0., 4.)];
+        let roof = |p: &[(f64, f64)]| StraightSkeleton::new(&outline(p), 1.0 / 65536.0).build().unwrap().volume();
+        assert!((roof(&square) - 32.0 / 3.0).abs() < 1e-9);
+        assert!((roof(&spike) - 32.0 / 3.0).abs() < 1e-9);
+        assert_eq!(roof(&[(0., 0.), (4., 0.)]), 0.0);
+    }
 }

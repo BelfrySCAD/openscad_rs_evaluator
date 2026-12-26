@@ -44,13 +44,7 @@ impl<'a> Children<'a> {
         list.iter_mut().for_each(|n| self.any(n));
     }
     fn arguments(&mut self, list: &'a mut [NodeRef]) {
-        for a in list {
-            match &mut fresh(a).data {
-                NodeData::PositionalArgument(p) => self.expr(&mut p.expr),
-                NodeData::NamedArgument(p) => self.expr(&mut p.expr),
-                _ => {}
-            }
-        }
+        list.iter_mut().for_each(|a| self.exprs.extend(Children::of(fresh(a)).exprs));
     }
     fn assignments(&mut self, list: &'a mut Assignments) {
         list.iter_mut().for_each(|a| self.expr(&mut a.get_mut().expr));
@@ -65,13 +59,12 @@ impl<'a> Children<'a> {
         match &mut node.data {
             D::CommentLine(_) | D::BlankLine | D::CommentSpan(_) | D::CommentedExpr(_) | D::Identifier(_)
             | D::Reference(_) | D::StringLiteral(_) | D::NumberLiteral(_) | D::BooleanLiteral(_)
-            | D::UndefinedLiteral | D::FileStatement(_) => {}
+            | D::UndefinedLiteral | D::FileStatement(_) | D::ParameterDeclaration(_) => {}
             D::RangeLiteral(n) => {
                 c.expr(&mut n.start);
                 c.expr(&mut n.end);
                 c.expr(&mut n.step);
             }
-            D::ParameterDeclaration(n) => n.default_value.iter_mut().for_each(|d| c.expr(d)),
             D::PositionalArgument(n) => c.expr(&mut n.expr),
             D::NamedArgument(n) => c.expr(&mut n.expr),
             D::Assignment(n) => c.expr(&mut n.expr),
@@ -181,9 +174,6 @@ fn wrap(slot: &mut NodeRef, leading_comments: NodeList, trailing_comments: NodeL
 /// Gives every pending comment inside `node`'s span to the expression it stands before, or to
 /// the last one if it stands after them all.
 fn walk_attach(node: &mut NodeRef, pending: &mut Pending) {
-    if matches!(node.kind(), NodeKind::CommentedExpr | NodeKind::CommentLine | NodeKind::CommentSpan) {
-        return;
-    }
     let span = start_of(node)..end_of(node);
     let mut c = Children::of(fresh(node));
     let relevant = |p: &Option<NodeRef>| p.as_ref().is_some_and(|p| span.contains(&start_of(p)));
@@ -207,31 +197,28 @@ fn walk_attach(node: &mut NodeRef, pending: &mut Pending) {
         }
     }
     for slot in c.exprs {
-        match slot.kind() {
-            NodeKind::CommentedExpr => match &mut fresh(slot).data {
-                NodeData::CommentedExpr(n) => walk_attach(&mut n.expr, pending),
-                _ => unreachable!(),
-            },
-            _ => walk_attach(slot, pending),
+        if let NodeData::CommentedExpr(n) = &mut fresh(slot).data {
+            walk_attach(&mut n.expr, pending);
+        } else {
+            walk_attach(slot, pending);
         }
     }
     c.others.into_iter().for_each(|n| walk_attach(n, pending));
 }
 
 /// The next `ch` from `from` that is not inside a comment. The tree holds no position for a
-/// parameter list's parentheses.
-fn find_char(code: &[u8], from: i32, ch: u8, comments: &Pending) -> Option<i32> {
+/// parameter list's parentheses, but they are there.
+fn find_char(code: &[u8], from: i32, ch: u8, comments: &Pending) -> i32 {
     let mut i = from;
-    while (i as usize) < code.len() {
+    loop {
         if let Some(c) = comments.iter().flatten().find(|c| start_of(c) == i) {
             i = end_of(c);
         } else if code[i as usize] == ch {
-            return Some(i);
+            return i;
         } else {
             i += 1;
         }
     }
-    None
 }
 
 /// Moves every pending block comment that starts in [lo, hi) to `out`.
@@ -258,8 +245,8 @@ fn claim_signature(s: Signature, code: &[u8], comments: &mut Pending) {
     let name_end = s.name.position().end_offset;
     claim(s.start, s.name.position().start_offset, s.pre_name, comments);
     let open = find_char(code, name_end, b'(', comments);
-    claim(name_end, open.unwrap_or(name_end), s.post_name, comments);
-    let mut cursor = open.map_or(name_end, |p| p + 1);
+    claim(name_end, open, s.post_name, comments);
+    let mut cursor = open + 1;
     for p in s.parameters.iter_mut() {
         let (start, end) = (p.position().start_offset, p.position().end_offset);
         claim(cursor, start, &mut p.get_mut().leading_comments, comments);
@@ -267,8 +254,8 @@ fn claim_signature(s: Signature, code: &[u8], comments: &mut Pending) {
     }
     let close = find_char(code, cursor, b')', comments);
     let last = s.parameters.last_mut().map(|p| &mut p.get_mut().trailing_comments);
-    claim(cursor, close.unwrap_or(cursor), last.unwrap_or(s.post_params), comments);
-    claim(close.map_or(cursor, |p| p + 1), s.body_start, s.post_params, comments);
+    claim(cursor, close, last.unwrap_or(s.post_params), comments);
+    claim(close + 1, s.body_start, s.post_params, comments);
 }
 
 fn walk_declarations(node: &mut NodeRef, code: &[u8], comments: &mut Pending) {

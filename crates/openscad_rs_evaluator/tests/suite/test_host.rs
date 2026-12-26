@@ -451,3 +451,15 @@ fn Host__FormatSource() {
     assert_eq!(host::format_source("cube( 1 );// c", 2, false).unwrap().trim(), "cube(1);");
     assert!(host::format_source("cube(1); // c", 2, true).unwrap().contains("// c"));
 }
+
+// -- not in the C++ tests --
+
+#[test]
+fn Host__BodiesThatAreNoPlainSolid() {
+    let bodies = |code: &str| run(code, RunOptions::default()).0["bodies"].clone();
+    let marked = bodies("#cube(1);");
+    assert!(marked.as_array().unwrap().iter().any(|b| b["role"] == "highlight"), "{marked}");
+    assert_eq!(bodies("cube(0);"), json!([]));
+    let open = bodies("polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1]],[[0,1,2],[0,3,1],[1,3,2]]);");
+    assert_eq!(open[0]["tri_verts"]["u32"].as_array().unwrap().len(), 9);
+}

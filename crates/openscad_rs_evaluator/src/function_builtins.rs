@@ -177,18 +177,16 @@ pub fn eval_builtin_resolved(
     }
     // The others take their arguments in the order written, whatever names they have.
     let mut ordered = CallArgs::default();
-    if let Some(call) = node.cast::<PrimaryCall>() {
-        let mut next = 0;
-        for (i, a) in call.arguments.iter().enumerate() {
-            let v = match arg_name(a) {
-                Some(n) => args.find_named(n),
-                None => {
-                    next += 1;
-                    args.find_positional(next - 1)
-                }
-            };
-            ordered.set_positional(i, v.cloned().unwrap_or_default());
-        }
+    let mut next = 0;
+    for (i, a) in node.as_::<PrimaryCall>().arguments.iter().enumerate() {
+        let v = match arg_name(a) {
+            Some(n) => args.find_named(n),
+            None => {
+                next += 1;
+                args.find_positional(next - 1)
+            }
+        };
+        ordered.positional.push((i, v.cloned().unwrap_or_default()));
     }
     eval_in_order(ev, id, name, &ordered, node)
 }
@@ -246,9 +244,8 @@ fn eval_in_order(
         Concat => concat(args),
         Len => match arg(0) {
             Value::List(l) => (l.len() as f64).into(),
-            Value::Str(s) => (utf8_length(&s) as f64).into(),
             Value::Object(o) => (o.items().len() as f64).into(),
-            _ => Value::Undef,
+            v => v.as_str().map_or(Value::Undef, |s| (utf8_length(s) as f64).into()),
         },
         Str => {
             let mut out = String::new();
@@ -278,10 +275,10 @@ fn eval_in_order(
         IsObject => arg(0).as_object().is_some().into(),
         Search => search(ev, args, pos)?,
         Lookup => lookup(ev, x, &arg(1), pos),
-        HasKey => match (args.get(0, "object"), args.get(1, "key")) {
-            (Value::Object(o), Value::Str(k)) => o.find(&k).is_some().into(),
-            _ => Value::Undef,
-        },
+        HasKey => {
+            let (o, k) = (args.get(0, "object"), args.get(1, "key"));
+            o.as_object().zip(k.as_str()).map_or(Value::Undef, |(o, k)| o.find(k).is_some().into())
+        }
         LinearSolve => linear_solve(ev, &arg(0), &arg(1), pos),
         SupportedFeature => arg(0).as_str().map_or(0.0, |s| feature_level(s)).into(),
         Version => Value::nums([2026.0, 1.0, 1.0]),
@@ -503,9 +500,7 @@ fn search(ev: &mut Evaluator, args: &CallArgs, pos: Option<&Position>) -> EvalRe
 /// fragments(r, d): how many segments a circle gets.
 pub fn builtin_fragments(ev: &mut Evaluator, args: &CallArgs, ctx: &EvalContext, node: &NodeRef) -> Value {
     let pos = Some(&node.position);
-    if let Some(call) = node.cast::<PrimaryCall>() {
-        ev.warn_unexpected_args(&["r", "d"], &call.arguments, None);
-    }
+    ev.warn_unexpected_args(&["r", "d"], &node.as_::<PrimaryCall>().arguments, None);
     let r = lookup_radius(ev, args, Some(0), Some(1), "r", "d", pos).unwrap_or(1.0);
     let inner = ctx.child_ctx(CtxOverrides::default());
     for (k, v) in args.named.iter().filter(|(k, _)| is_config_variable(k)) {

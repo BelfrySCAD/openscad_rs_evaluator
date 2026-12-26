@@ -11,6 +11,7 @@ mod test_booleans;
 mod test_bytecode_compiler;
 mod test_children_separate;
 mod test_control_flow;
+mod test_corners;
 mod test_coverage;
 mod test_csg_tree;
 mod test_debug_hooks;

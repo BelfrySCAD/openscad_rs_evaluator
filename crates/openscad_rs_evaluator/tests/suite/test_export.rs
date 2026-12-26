@@ -31,6 +31,17 @@ fn read_stl(path: &str) -> StlSummary {
     StlSummary { triangle_count, min_x: x.clone().fold(1e30, f32::min), max_x: x.fold(-1e30, f32::max) }
 }
 
+pub fn stl_volume(path: &str) -> f64 {
+    let bytes = std::fs::read(path).unwrap();
+    let number = |at: usize| f64::from(f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()));
+    let six = |t: usize| {
+        let [a, b, c] = [0, 1, 2].map(|p| [0, 1, 2].map(|k| number(84 + 50 * t + 12 + 12 * p + 4 * k)));
+        let minor = |i: usize, j: usize| b[i] * c[j] - b[j] * c[i];
+        a[0] * minor(1, 2) - a[1] * minor(0, 2) + a[2] * minor(0, 1)
+    };
+    (0..(bytes.len() - 84) / 50).map(six).sum::<f64>() / 6.0
+}
+
 #[test]
 fn ExportStl__WritesCorrectTriangleCountAndHeader() {
     let bodies = bodies_of("cube(2);");

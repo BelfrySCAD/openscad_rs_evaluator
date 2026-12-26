@@ -112,9 +112,7 @@ fn tag_runs_by_color(solid: &Solid, tri_colors: &[Rgba], base: Rgba, id_colors: 
         ids.push(id);
         for t in group {
             tris.extend_from_slice(&mesh.tri_verts[3 * t..][..3]);
-            if mesh.face_id.len() == n {
-                faces.push(mesh.face_id[t]);
-            }
+            faces.push(mesh.face_id[t]);
         }
         starts.push(tris.len() as u64);
     }
@@ -139,7 +137,7 @@ fn run_colors(mesh: &MeshGL, id_colors: &IdColors, fallback: Rgba) -> Vec<Rgba> 
     colors
 }
 fn all_one(colors: &[Rgba]) -> bool {
-    colors.iter().all(|c| *c == colors[0])
+    colors.windows(2).all(|c| c[0] == c[1])
 }
 
 /// What a near copy of a body leaves of it: a closed sheet of no thickness.
@@ -179,11 +177,8 @@ fn merge_named_parts(parts: Vec<Part>) -> Vec<Part> {
         tagged.extend(others.iter().filter_map(|&j| rest[j].take()).map(|p| tag(&p)));
         let mut part = Part { solid: Solid::batch(OpType::Add, tagged), tri_colors: vec![], ..first };
         let colors = run_colors(&part.solid.get_mesh_gl(-1), &id_colors, DEFAULT_GEOMETRY_COLOR);
-        if colors.is_empty() {
-            continue;
-        }
         if all_one(&colors) {
-            part.color = Some(colors[0]);
+            part.color = colors.first().copied();
         } else {
             part.tri_colors = colors;
         }
@@ -240,9 +235,6 @@ fn write_group(g: Group, split_components: bool, out: &mut Vec<ExportObject>) {
     }
     for piece in pieces.iter().filter(|p| !p.is_empty() && !is_sliver(p)) {
         let mesh = piece.get_mesh_gl(-1);
-        if mesh.tri_verts.is_empty() {
-            continue;
-        }
         let mut o = ExportObject::new(&mesh);
         o.color = g.color.unwrap_or(DEFAULT_EXPORT_COLOR);
         if !g.id_colors.is_empty() {

@@ -86,11 +86,8 @@ fn inject_comments(nodes: NodeList, comments: NodeList, code: &[u8], origin: &Sh
             prev_end_line = line + extra as i32;
             result.push(comment);
         }
-        let mut end_line = node.position.line;
-        if node.position.end_offset > 0 {
-            let end = (node.position.end_offset as usize).min(code.len());
-            end_line = 1 + code[..end].iter().filter(|c| **c == b'\n').count() as i32;
-        }
+        let end = (node.position.end_offset as usize).min(code.len());
+        let end_line = 1 + code[..end].iter().filter(|c| **c == b'\n').count() as i32;
         prev_end_line = prev_end_line.max(end_line);
         result.push(node);
     }

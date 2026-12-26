@@ -20,7 +20,7 @@ const DEFAULT_OFFSET: f64 = 1.0 / 30.0;
 /// For a cloud, alpha is at least this many times its usual spacing, or the ball falls through.
 const CLOUD_ALPHA: f64 = 1.5;
 /// More would run out of memory long before the end.
-const MAX_POINTS: usize = 5_000_000;
+const MAX_POINTS: usize = if cfg!(test) { 2_000 } else { 5_000_000 };
 /// Of the offset: how far apart faces may lie and still be merged at the end.
 const MERGE: f64 = 1.0 / 100.0;
 
@@ -255,9 +255,6 @@ impl Wrapper<'_> {
     /// The cell that `p` is in: walks towards it.
     fn locate(&self, p: Vec3) -> usize {
         let mut t = self.hint;
-        while !self.cells[t].alive {
-            t += 1;
-        }
         for _ in 0..self.cells.len() + 16 {
             let c = &self.cells[t];
             let next = (0..4).find_map(|f| {
@@ -325,9 +322,8 @@ impl Wrapper<'_> {
             self.cells[id].n[r.face] = r.outer;
             if let Some(outer) = r.outer {
                 let o = &mut self.cells[outer];
-                if let Some(f) = (0..4).find(|&f| o.n[f] == Some(r.cell) && !r.v.contains(&o.v[f])) {
-                    o.n[f] = Some(id);
-                }
+                let f = (0..4).find(|&f| o.n[f] == Some(r.cell) && !r.v.contains(&o.v[f])).expect("they share it");
+                o.n[f] = Some(id);
             }
             for f in (0..4).filter(|f| *f != r.face) {
                 let mut edge = [0; 2];
@@ -409,10 +405,10 @@ impl Wrapper<'_> {
     }
     /// The point that splits a cell that is not to be carved.
     fn split_point(&self, from: &Tet, into: &Tet) -> Option<Vec3> {
-        if self.oracle.dist(into.centre) < self.offset {
-            if let Some(p) = self.first_offset_hit(from.centre, into.centre) {
-                return Some(p);
-            }
+        let near = self.oracle.dist(into.centre) < self.offset;
+        let hit = if near { self.first_offset_hit(from.centre, into.centre) } else { None };
+        if hit.is_some() {
+            return hit;
         }
         if !self.oracle.overlaps_tet(&into.v.map(|v| self.pts[v])) {
             return None;
@@ -445,11 +441,8 @@ impl Wrapper<'_> {
             self.insert(Vec3::new(p[0], p[1], p[2]) + moved * size);
         }
         self.cells.iter_mut().filter(|c| c.alive).for_each(|c| c.outside = c.infinite);
-        for c in 0..self.cells.len() {
-            if self.cells[c].alive {
-                self.push_gates_of(c);
-            }
-        }
+        let alive: Vec<usize> = (0..self.cells.len()).filter(|c| self.cells[*c].alive).collect();
+        alive.into_iter().for_each(|c| self.push_gates_of(c));
 
         let (mut seen, mut added) = (0usize, 0);
         while let Some(g) = self.gates.pop() {
@@ -583,11 +576,10 @@ pub fn generate_alpha_wrap(
             continue;
         }
         let before = tris.len();
-        match (&b.raw_mesh, &b.body) {
-            (Some(raw), _) => tris.extend(tris_of(raw)),
-            (None, Some(body)) => tris.extend(tris_of(&body.get_mesh_gl(-1))),
-            (None, None) => {}
+        for body in b.body.iter().filter(|_| b.raw_mesh.is_none()) {
+            tris.extend(tris_of(&body.get_mesh_gl(-1)));
         }
+        tris.extend(b.raw_mesh.iter().flat_map(|raw| tris_of(raw)));
         if tris.len() > before {
             color.get_or_insert(b.color);
         }
@@ -638,4 +630,39 @@ pub fn generate_alpha_wrap(
     let skin = ev.tag_generated(body, node, &Value::Undef);
     out.insert(0, ColoredBody { color: color.flatten(), ..skin });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_way_that_meets_nothing_has_no_hit() {
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let oracle = Oracle::new(vec![[v(0., 0., 0.), v(1., 0., 0.), v(0., 1., 0.)]]);
+        let wrap = Wrapper {
+            oracle: &oracle,
+            alpha2: 1.0,
+            offset: 0.25,
+            pts: vec![],
+            cells: vec![],
+            free: vec![],
+            gates: Heap::new(|a, b| a.width < b.width),
+            hint: 0,
+            in_cavity: vec![],
+        };
+        let (above, below) = (v(0.2, 0.2, 5.0), v(0.2, 0.2, -5.0));
+        let hit = wrap.first_offset_hit(above, below).unwrap();
+        assert!((hit.z - 0.25).abs() < 1e-6);
+        assert!(wrap.first_offset_hit(above, above).is_none());
+        assert!(wrap.first_offset_hit(above, v(9., 9., 5.)).is_none());
+    }
+    #[test]
+    fn a_wrap_that_needs_too_many_points_is_given_up() {
+        let ast = openscad_rs_parser::get_ast_from_string("alpha_wrap(alpha=0.02) cube(1);", false, "x").unwrap();
+        let ctx = crate::eval_context::EvalContext::make_root(&openscad_rs_parser::build_scopes(&ast));
+        let mut ev = Evaluator::new(Default::default());
+        let bodies = ev.evaluate(&ast, &ctx, &Default::default(), true).unwrap();
+        assert_eq!(bodies[0].body.as_ref().unwrap().num_tri(), 12); // still the cube
+    }
 }

@@ -182,16 +182,9 @@ pub fn write_dxf(path: &str, bodies: &[ColoredBody]) -> Result<(), String> {
     }
     out += DXF_TABLES;
     for contour in flat.bodies.iter().flatten() {
-        match &contour[..] {
-            [] => {}
-            [p] => out += &(entity("POINT", "AcDbPoint") + &point(10, 20, p)),
-            [a, b] => out += &(entity("LINE", "AcDbLine") + &point(10, 20, a) + &point(11, 21, b)),
-            closed => {
-                out += &entity("LWPOLYLINE", "AcDbPolyline");
-                out += &format!(" 90\n{}\n 70\n1\n", closed.len()); // 70, 1: closed
-                closed.iter().for_each(|p| out += &point(10, 20, p));
-            }
-        }
+        out += &entity("LWPOLYLINE", "AcDbPolyline");
+        out += &format!(" 90\n{}\n 70\n1\n", contour.len()); // 70, 1: closed
+        contour.iter().for_each(|p| out += &point(10, 20, p));
     }
     out += "  0\nENDSEC\n  0\nEOF\n";
     write_file(path, out.as_bytes())

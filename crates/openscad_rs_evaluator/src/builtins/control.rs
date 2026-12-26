@@ -1,17 +1,6 @@
-//! children(), render(), breakpoint() and intersection_for().
+//! render(), breakpoint() and intersection_for().
 
 use super::prelude::*;
-
-pub fn resolve_children(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalResult<CsgParams> {
-    let (args, inner) = resolve_call_args(ev, call, ctx)?;
-    if let Some(f) = ev.prepare_children(&args, &inner, Some(call.position()))? {
-        ev.eval_children(&f.nodes, &f.ctx)?;
-    }
-    Ok(CsgParams::new())
-}
-pub fn generate_children(_: &mut Evaluator, _: &CsgParams, c: &[CsgRef], _: &NodeRef) -> EvalResult<Vec<ColoredBody>> {
-    Ok(flatten_bodies(c))
-}
 
 pub fn resolve_render(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalResult<CsgParams> {
     let (_, inner) = resolve_call_args(ev, call, ctx)?;
@@ -40,13 +29,9 @@ pub fn combine_bodies(bodies: &[ColoredBody]) -> ColoredBody {
         return ColoredBody { color: first.color, known_empty, ..ColoredBody::solid(merged) };
     }
     let sections: Vec<Section> = bodies.iter().filter_map(|b| b.section.clone()).collect();
-    match sections.split_first() {
-        None => ColoredBody::solid(Solid::default()),
-        Some((first, rest)) => {
-            let merged = rest.iter().fold(first.clone(), |a, b| a.plus(b));
-            ColoredBody { color: bodies[0].color, ..ColoredBody::flat(merged) }
-        }
-    }
+    let (first, rest) = sections.split_first().expect("a body is a solid or a flat shape");
+    let merged = rest.iter().fold(first.clone(), |a, b| a.plus(b));
+    ColoredBody { color: bodies[0].color, ..ColoredBody::flat(merged) }
 }
 
 pub fn generate_intersection_for(

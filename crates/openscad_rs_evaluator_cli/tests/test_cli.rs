@@ -1031,3 +1031,158 @@ fn CliDebugRepl__BreakpointBuiltinStopsAContinue() {
     assert!(log.contains("Breakpoint hit at forced.scad:2"));
     assert!(log.contains("ECHO: 1"));
 }
+
+// -- small corners --
+
+#[test]
+fn Cli__ASecondFileNameIsIgnored() {
+    let (script, out) = (write_script("a.scad", CUBE), scratch("a.stl"));
+    let r = run(&[&script, "no_such_file.scad", "-o", &out]);
+    assert_eq!((r.code, exists(&out)), (0, true));
+}
+#[test]
+fn Cli__AFolderIsNoScript() {
+    let folder = scratch("folder.scad");
+    std::fs::create_dir_all(&folder).unwrap();
+    let r = run(&[&folder, "-o", &scratch("a.stl")]);
+    assert_eq!(r.code, 1);
+    assert!(r.err.starts_with("ERROR: "), "{}", r.err);
+}
+#[test]
+fn Cli__TheDebuggerShowsDefaultsOfParameters() {
+    let script = write_script("a.scad", "function f(a, b=2) = a + b;\ncube(f(1));\n");
+    let r = run_with(&[&script, "-o", &scratch("a.stl"), "--debug"], &["info functions", "quit"]);
+    assert!(r.out.contains("f(a, b=2)"), "{}", r.out);
+}
+
+// -- the program itself --
+
+#[cfg(unix)]
+mod program {
+    use super::*;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::process::{Command, Stdio};
+
+    fn program(script: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_openscad-rs-evaluator"));
+        c.args([script, "-o", &scratch("a.stl"), "--debug"]).env("TERM", "xterm");
+        c
+    }
+    #[test]
+    fn Cli__TheProgramReadsItsInputToTheEnd() {
+        let script = write_script("a.scad", CUBE);
+        let mut p = program(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(b"run\ncontinue\n").unwrap();
+        let out = p.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Exported to "));
+    }
+    #[test]
+    fn Cli__AnOffsetTellsHowLongItsPartsTake() {
+        let script = write_script("a.scad", "offset(delta=1) cube(1);");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_openscad-rs-evaluator"));
+        let out = c.args([&script, "-o", &scratch("a.stl")]).env("OFFSET3D_TIMING", "1").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains("offset3d union "));
+    }
+    #[test]
+    fn Cli__CtrlCPausesARun() {
+        let script = write_script("a.scad", "function f(n) = n < 0 ? n : f(n + 1);\nx = echo(\"on\") f(0);\n");
+        let mut p = program(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = p.stdin.take().unwrap();
+        input.write_all(b"run\ncontinue\n").unwrap();
+        let mut out = BufReader::new(p.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("ECHO: \"on\"") {
+            line.clear();
+            assert_ne!(out.read_line(&mut line).unwrap(), 0);
+        }
+        // SAFETY: only sends a signal to the program started above.
+        assert_eq!(unsafe { libc::kill(p.id() as i32, libc::SIGINT) }, 0);
+        input.write_all(b"quit\n").unwrap();
+        out.read_to_string(&mut line).unwrap();
+        assert!(line.contains("Interrupted at a.scad:"), "{line}");
+        p.wait().unwrap();
+    }
+    #[test]
+    fn Cli__ATerminalGetsLineEditing() {
+        let (mut ours, mut theirs) = (0, 0);
+        let none = std::ptr::null_mut();
+        // SAFETY: the two numbers are written by the call, and are owned by nobody else after it.
+        let (mut ours, theirs) = unsafe {
+            assert_eq!(libc::openpty(&mut ours, &mut theirs, none, none.cast(), none.cast()), 0);
+            (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        };
+        let script = write_script("a.scad", CUBE);
+        let mut c = program(&script);
+        let mut p = c.stdin(theirs.try_clone().unwrap()).stdout(theirs).spawn().unwrap();
+        drop(c); // and with it this process's copies of the terminal
+        let mut shown = String::new();
+        let mut wait_for = |mut ours: &File, text: &str| {
+            let mut buffer = [0; 4096];
+            while !shown.contains(text) {
+                let n = ours.read(&mut buffer).unwrap();
+                shown += &String::from_utf8_lossy(&buffer[..n]);
+            }
+            shown = shown.split_once(text).unwrap().1.into();
+        };
+        // The arrow brings the last line back.
+        for keys in ["nonsense\r", "\x1b[A\r"] {
+            wait_for(&ours, "(scad-dbg)");
+            ours.write_all(keys.as_bytes()).unwrap();
+            wait_for(&ours, "Undefined command: \"nonsense\"");
+        }
+        wait_for(&ours, "(scad-dbg)");
+        ours.write_all(b"quit\r").unwrap();
+        while ours.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {} // Linux ends with an error
+        assert!(p.wait().unwrap().success());
+    }
+}
+#[test]
+fn Cli__TheDebuggerWithoutVariablesOrPlaces() {
+    use openscad_rs_evaluator::debug_hooks::{DebugFrame, ErrorStop};
+    use openscad_rs_evaluator::eval_error::{CallStackFrame, FrameKind};
+
+    let script = write_script("a.scad", "function f() = 1;"); // with no end of its last line
+    let tree = openscad_rs_parser::get_ast_from_file(&script, false, true).unwrap();
+    let call = CallStackFrame {
+        kind: FrameKind::Function,
+        name: "f".into(),
+        call: None,
+        decl: tree[0].clone(),
+        body_ctx: None,
+    };
+    let out = Rc::new(RefCell::new(vec![]));
+    let input = ["info variables", "frame +1", "frame -1", "list", "quit"];
+    let mut repl = DebugRepl::new(&script, feed_input(&input, out.clone()), out.clone());
+    let stop = DebugStop {
+        line: 1,
+        depth: 1,
+        forced: true,
+        expr_level: false,
+        origin: &script,
+        call_stack: &[call],
+        frames: &|| vec![DebugFrame::default(), DebugFrame::default()],
+        children_positions: None,
+        generate_partial: &|| Ok(vec![]),
+        set_fast_continue: &|_, _, _| {},
+    };
+    assert!(repl.debug_hook(&stop).stop);
+    let said = String::from_utf8(out.take()).unwrap();
+    assert!(said.contains("No variables in current context."), "{said}");
+    assert!(said.contains("#1  <toplevel> at a.scad:0"), "{said}");
+    assert!(said.contains("No frame #-1 (have 0..1)."), "{said}");
+
+    // After that it asks nothing more.
+    assert!(repl.debug_hook(&stop).stop);
+    repl.error_break(&ErrorStop {
+        line: 1,
+        header: "",
+        origin: &script,
+        call_stack: &[],
+        frames: &Vec::new,
+        generate_partial: &|| Ok(vec![]),
+    });
+    assert_eq!(out.take(), b"");
+}

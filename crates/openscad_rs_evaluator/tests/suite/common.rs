@@ -74,7 +74,6 @@ pub fn new_log() -> (Log, openscad_rs_evaluator::debug_hooks::EchoFn) {
 /// A script after a run. The messages, those of the parser too, are in `log`.
 pub struct Evaluated {
     pub ast: NodeList,
-    pub scope: Scope,
     pub ctx: EvalContext,
     pub ev: Evaluator,
     pub tree: Vec<CsgRef>,
@@ -102,7 +101,7 @@ pub fn prepare(code: &str, options: EvalOptions) -> Evaluated {
     let scope = build_scopes(&ast);
     let ctx = EvalContext::make_root(&scope);
     let ev = Evaluator::new(EvalOptions { echo: Some(echo), ..options });
-    Evaluated { ast, scope, ctx, ev, tree: vec![], bodies: vec![], log }
+    Evaluated { ast, ctx, ev, tree: vec![], bodies: vec![], log }
 }
 /// The C++ tests' evalSrc: resolves the tree, then generates it.
 pub fn try_eval_src(code: &str, options: EvalOptions) -> (Evaluated, EvalResult<()>) {

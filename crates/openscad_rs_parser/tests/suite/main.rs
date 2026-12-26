@@ -10,6 +10,7 @@ mod test_comments_and_files;
 mod test_concurrent_parse;
 mod test_const_borrow;
 mod test_control;
+mod test_corners;
 mod test_expressions;
 mod test_function_reference;
 mod test_functions;

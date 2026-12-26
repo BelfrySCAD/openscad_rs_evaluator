@@ -511,11 +511,9 @@ fn yaml_block(v: &Value, indent: usize, out: &mut String) {
         }
     };
     match v {
-        Value::Object(m) if m.is_empty() => *out += &format!("{pad}{{}}\n"),
         Value::Array(a) if a.is_empty() => *out += &format!("{pad}[]\n"),
-        Value::Object(m) => m.iter().for_each(|(k, v)| item(&format!("{k}:"), v)),
         Value::Array(a) => a.iter().for_each(|v| item("-", v)),
-        _ => {}
+        _ => v.as_object().into_iter().flatten().for_each(|(k, v)| item(&format!("{k}:"), v)),
     }
 }
 
@@ -617,6 +615,7 @@ mod tests {
             (1e15, "1e+15"),
             (-1.5e300, "-1.5e+300"),
             (0.0, "0.0"),
+            (f64::INFINITY, "null"),
         ] {
             assert_eq!(json_double(v), text);
         }

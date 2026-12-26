@@ -86,9 +86,6 @@ fn polyhedron<T: Copy + Into<f64>>(verts: &[T], tris: &[impl Display], convexity
 fn polyhedron_node(n: &CsgNode) -> String {
     let verts = numbers(list(n, "verts"));
     let mut tris: Vec<u64> = numbers(list(n, "tris")).iter().map(|&t| t as u64).collect();
-    if tris.is_empty() {
-        return String::new();
-    }
     let at = |i: u64| Vec3::new(verts[i as usize * 3], verts[i as usize * 3 + 1], verts[i as usize * 3 + 2]);
     let volume = tris.chunks_exact(3).fold(0.0, |v, t| v + dot(at(t[0]), cross(at(t[1]), at(t[2]))));
     if volume < 0.0 {
@@ -104,19 +101,15 @@ fn polyhedron_node(n: &CsgNode) -> String {
     }
     polyhedron(&verts, &tris, 1)
 }
-/// The surface of a finished solid. Vertices kept apart only for their properties are one point here.
+/// The surface of a finished solid.
 fn finished_solid(body: &Solid) -> String {
     let mesh = body.get_mesh_gl64(-1);
     let stride = mesh.num_prop as usize;
-    let mut to: Vec<usize> = (0..mesh.vert_properties.len() / stride).collect();
-    for (&from, &into) in mesh.merge_from_vert.iter().zip(&mesh.merge_to_vert) {
-        to[from as usize] = into as usize;
-    }
     let mut verts: Vec<f64> = vec![];
-    let mut index = vec![None; to.len()];
+    let mut index = vec![None; mesh.vert_properties.len() / stride];
     let mut tris = vec![];
     for &t in &mesh.tri_verts {
-        let v = to[t as usize];
+        let v = t as usize;
         tris.push(*index[v].get_or_insert_with(|| {
             verts.extend(&mesh.vert_properties[v * stride..][..3]);
             verts.len() / 3 - 1

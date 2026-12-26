@@ -20,7 +20,7 @@ fn csg_of(tree: &[CsgRef], bodies: &[ColoredBody]) -> (String, Vec<String>) {
 fn csg_text(e: &Evaluated) -> String {
     csg_of(&e.tree, &e.bodies).0
 }
-fn csg(code: &str) -> String {
+pub fn csg(code: &str) -> String {
     csg_text(&eval_src(code))
 }
 
