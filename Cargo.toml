@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/openscad_rs_parser"]
+
+[workspace.package]
+version = "1.75.0"
+edition = "2021"
+license = "MIT"
+
+# Tests build real geometry: unoptimized, they are far too slow.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+debug = "line-tables-only"

@@ -1,0 +1,16 @@
+[package]
+name = "openscad_rs_parser"
+description = "OpenSCAD parser: source text to a typed AST. A Rust port of openscad_cpp_parser."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"
+rustc-hash = "2"
+serde = "1"
+serde_json = { version = "1", features = ["unbounded_depth"] }
+
+[[bin]]
+name = "openscad-rs-parser"
+path = "src/main.rs"

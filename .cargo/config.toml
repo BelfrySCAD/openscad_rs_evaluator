@@ -1,0 +1,4 @@
+# The C++ tests run on an 8 MB main thread. Rust test threads get 2 MB unless told otherwise,
+# and a script may nest 5000 levels deep.
+[env]
+RUST_MIN_STACK = "8388608"
