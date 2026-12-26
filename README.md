@@ -29,7 +29,7 @@ It is all Rust: no C or C++ is compiled. These crates replace the libraries of t
 
 ## Build and test
 
-Needs Rust 1.90 or later and nothing else.
+Needs only Rust; tested with 1.100.1.
 
 ```bash
 cargo build --release
