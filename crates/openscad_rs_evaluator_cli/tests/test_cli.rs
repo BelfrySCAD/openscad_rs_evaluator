@@ -47,7 +47,7 @@ thread_local! {
     };
 }
 fn scratch(name: &str) -> String {
-    SCRATCH.with(|s| s.0.join(name).to_str().unwrap().into())
+    SCRATCH.with(|s| s.0.join(name).to_str().unwrap().replace('\\', "/")) // `\` begins an escape
 }
 fn write_script(name: &str, text: &str) -> String {
     let path = scratch(name);

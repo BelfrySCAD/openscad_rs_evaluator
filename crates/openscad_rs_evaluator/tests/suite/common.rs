@@ -56,11 +56,12 @@ pub fn parse_src(code: &str) -> NodeList {
 pub fn expr_src(code: &str) -> NodeRef {
     parse_src(&format!("x = {code};"))[0].as_::<openscad_rs_parser::Assignment>().expr.clone()
 }
-/// A file name in the temporary directory that no other test uses.
+/// A file name in the temporary directory that no other test uses. With `/`, as generic_string in C++:
+/// in a script `\` begins an escape.
 pub fn temp_path(name: &str) -> String {
     let test = std::thread::current().name().unwrap_or("").replace("::", ".");
     let file = format!("oscad_rs_eval_test_{}_{test}_{name}", std::process::id());
-    std::env::temp_dir().join(file).to_str().unwrap().into()
+    std::env::temp_dir().join(file).to_str().unwrap().replace('\\', "/")
 }
 
 /// Everything a run said, line by line.
