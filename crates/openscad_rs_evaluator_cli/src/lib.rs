@@ -208,7 +208,10 @@ fn run(args: &Args, input: Input, out: Output, err: &mut dyn Write) -> Result<()
     };
 
     let _strict = args.strict_commas.then(StrictCommaScope::new);
-    let ast = get_ast_from_file(&args.input, false, true).map_err(|e| e.to_string())?;
+    let ast = get_ast_from_file(&args.input, false, true).map_err(|e| match e {
+        openscad_rs_parser::Error::Runtime(_) => format!("ERROR: {e}"),
+        _ => e.to_string(),
+    })?;
     let used = resolve_use_scopes(&ast, &args.input, &say).map_err(|e| e.to_string())?;
 
     let repl = args.debug.then(|| {
