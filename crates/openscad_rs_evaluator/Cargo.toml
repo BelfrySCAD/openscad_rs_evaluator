@@ -10,3 +10,7 @@ openscad_rs_parser = { path = "../openscad_rs_parser" }
 rustc-hash = "2"
 manifold-rust = { version = "0.19.10", features = ["parallel"] }
 clipper2-rust = "2"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png"] }
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
