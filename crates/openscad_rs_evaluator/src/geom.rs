@@ -25,6 +25,20 @@ pub fn compose(a: Mat3x4, b: Mat3x4) -> Mat3x4 {
     mat4_to_mat3x4(mat3x4_to_mat4(a) * mat3x4_to_mat4(b))
 }
 
+/// The library measures the box of a mesh before it drops the vertices that no triangle uses. This
+/// measures what is left. The mesh's tolerance stays that of the first box.
+fn fit_box(m: Manifold) -> Manifold {
+    let (points, old) = (&m.as_impl().vert_pos, m.bounding_box());
+    let mut fitted = Box3::default();
+    points.iter().for_each(|p| fitted.union_point(*p));
+    if points.is_empty() || (fitted.min == old.min && fitted.max == old.max) {
+        return m;
+    }
+    let mut mesh = m.as_impl().clone();
+    mesh.calculate_bbox();
+    Manifold::from_impl(mesh)
+}
+
 enum Lazy {
     Op(OpType, Vec<Solid>),
     Moved(Solid, Mat3x4),
@@ -60,10 +74,10 @@ impl Solid {
         Solid(Arc::new(SolidInner { lazy: Mutex::new(Some(l)), mesh: OnceLock::new() }))
     }
     pub fn from_mesh64(m: &MeshGL64) -> Solid {
-        Manifold::from_mesh_gl64(m).into()
+        fit_box(Manifold::from_mesh_gl64(m)).into()
     }
     pub fn from_mesh(m: &MeshGL) -> Solid {
-        Manifold::from_mesh_gl(m).into()
+        fit_box(Manifold::from_mesh_gl(m)).into()
     }
     /// For a subtraction, the first less all the others.
     pub fn batch(op: OpType, mut parts: Vec<Solid>) -> Solid {
