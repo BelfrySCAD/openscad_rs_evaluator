@@ -14,7 +14,7 @@ fn echoes_of(path: &str) -> Vec<String> {
 }
 
 /// Runs the calling test once more in a process where no other test uses the cache. True in there.
-fn alone() -> bool {
+pub fn alone() -> bool {
     if std::env::var_os("ALONE").is_some() {
         return true;
     }

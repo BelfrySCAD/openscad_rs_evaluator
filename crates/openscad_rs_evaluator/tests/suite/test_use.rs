@@ -13,6 +13,9 @@ impl Dir {
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
     }
+    pub fn path(&self) -> &str {
+        &self.0
+    }
     pub fn write(&self, name: &str, content: &str) -> String {
         let path = format!("{}/{name}", self.0);
         std::fs::write(&path, content).unwrap();
