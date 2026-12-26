@@ -22,18 +22,24 @@ pub mod font_provider;
 pub mod format_closure;
 pub mod function_builtins;
 pub mod geom;
+pub mod linear_solve;
 pub mod list;
 pub mod manifold_cache;
 pub mod measure;
 pub mod mesh_check;
 pub mod profile;
+pub mod rands;
 pub mod reassign;
 pub mod scope_trail;
+pub mod segments;
+pub mod trig;
 pub mod user_calls;
 pub mod utf8;
 pub mod value;
 pub mod vm;
+pub mod walk;
 pub mod welded_union;
+pub mod xkcd_colors;
 
 const fn number(s: &str) -> u32 {
     let (b, mut n, mut i) = (s.as_bytes(), 0, 0);
