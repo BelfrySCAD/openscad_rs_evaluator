@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator"]
+members = [
+    "crates/openscad_rs_parser",
+    "crates/openscad_rs_evaluator",
+    "crates/openscad_rs_evaluator_py",
+]
+# Not the Python module: it needs a Python to build.
+default-members = ["crates/openscad_rs_parser", "crates/openscad_rs_evaluator"]
 
 [workspace.package]
 version = "1.75.0"

@@ -48,9 +48,10 @@ pub enum Data {
     /// A list too long to be of use, by its length.
     Elided(usize),
     Position(Position),
-    F32(Vec<f32>),
+    /// With how many numbers make one row.
+    F32(Vec<f32>, usize),
+    U32(Vec<u32>, usize),
     F64(Vec<f64>),
-    U32(Vec<u32>),
 }
 macro_rules! data_from {
     ($($t:ty: $v:ident => $e:expr),* $(,)?) => { $(impl From<$t> for Data { fn from($v: $t) -> Data { $e } })* };
@@ -74,11 +75,13 @@ macro_rules! dict {
 #[derive(Debug, Clone)]
 pub enum HostError {
     Syntax(String),
+    /// An argument that cannot be.
+    Invalid(String),
     Other(String),
 }
 impl HostError {
     pub fn message(&self) -> &str {
-        let (HostError::Syntax(m) | HostError::Other(m)) = self;
+        let (HostError::Syntax(m) | HostError::Invalid(m) | HostError::Other(m)) = self;
         m
     }
 }
@@ -159,7 +162,6 @@ fn role_name(r: BodyRole) -> &'static str {
         BodyRole::Normal => "normal",
     }
 }
-/// The arrays are flat: `num_prop` numbers per vertex, 3 per triangle, 4 per colour.
 fn body_data(cb: &ColoredBody) -> Option<Data> {
     let mesh = match (&cb.raw_mesh, &cb.body) {
         (Some(raw), _) if cb.is_display_only() => MeshGL::clone(raw),
@@ -171,14 +173,14 @@ fn body_data(cb: &ColoredBody) -> Option<Data> {
     let tri_colors = cb.tri_colors.as_ref().filter(|c| c.len() == triangles);
     Some(dict! {
         num_prop: mesh.num_prop,
-        vert_properties: Data::F32(mesh.vert_properties),
-        tri_verts: Data::U32(mesh.tri_verts),
-        run_original_id: Data::U32(mesh.run_original_id),
-        run_index: Data::U32(mesh.run_index),
+        vert_properties: Data::F32(mesh.vert_properties, mesh.num_prop as usize),
+        tri_verts: Data::U32(mesh.tri_verts, 3),
+        run_original_id: Data::U32(mesh.run_original_id, 1),
+        run_index: Data::U32(mesh.run_index, 1),
         flat_preview: cb.flat_preview,
         role: role_name(cb.role),
         color: cb.color.map_or(Data::Null, |c| Data::Tuple(c.iter().map(|v| Data::Num((*v).into())).collect())),
-        tri_colors: tri_colors.map_or(Data::Null, |c| Data::F32(c.concat())),
+        tri_colors: tri_colors.map_or(Data::Null, |c| Data::F32(c.concat(), 4)),
     })
 }
 fn bodies_data(bodies: &[ColoredBody]) -> Data {
@@ -608,11 +610,11 @@ pub fn list_fonts() -> Data {
 /// A mesh from outside may be anything, and what reads it trusts its indices.
 fn check_arrays<I: Copy + Into<u64>>(verts: usize, tris: &[I]) -> Result<()> {
     if verts % 3 != 0 || tris.len() % 3 != 0 {
-        return Err(HostError::Other("verts and tris must each hold triples".into()));
+        return Err(HostError::Invalid("verts and tris must each hold triples".into()));
     }
     let n = verts / 3;
     match tris.iter().map(|t| (*t).into()).find(|t| *t >= n as u64) {
-        Some(t) => Err(HostError::Other(format!("a triangle refers to vertex {t}, but there are only {n}"))),
+        Some(t) => Err(HostError::Invalid(format!("a triangle refers to vertex {t}, but there are only {n}"))),
         None => Ok(()),
     }
 }

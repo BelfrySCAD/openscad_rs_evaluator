@@ -1,0 +1,16 @@
+[package]
+name = "openscad_rs_evaluator_py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Python module of openscad_rs_evaluator"
+
+[lib]
+name = "_openscad_rs_evaluator"
+crate-type = ["cdylib"]
+test = false
+doc = false
+
+[dependencies]
+openscad_rs_evaluator = { path = "../openscad_rs_evaluator" }
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
