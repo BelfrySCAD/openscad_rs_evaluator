@@ -9,7 +9,7 @@ It is all Rust: no C or C++ is compiled. These crates replace the libraries of t
 
 | Original | Here |
 |---|---|
-| Manifold 3.5.2 | `manifold-rust` (a port of 3.5.4) |
+| Manifold 3.5.2 | `manifold-rust` (a port of 3.5.4), a patched copy in `vendor/` |
 | Clipper2 | `clipper2-rust`, a patched copy in `vendor/` |
 | FreeType, HarfBuzz | `skrifa`, `harfrust` |
 | Boost.Polygon | `boostvoronoi` |

@@ -162,15 +162,21 @@ fn named_values(site: &CallSite, args: impl Iterator<Item = Value>) -> Vec<Named
 }
 fn call_args(site: &CallSite, args: impl Iterator<Item = Value>) -> CallArgs {
     let mut out = CallArgs::default();
+    fill_args(&mut out, site, args);
+    out
+}
+fn fill_args(out: &mut CallArgs, site: &CallSite, args: impl Iterator<Item = Value>) {
     for (name, v) in site.arg_names.iter().zip(args) {
         match name {
             Some(n) => out.named.push((n.clone(), v)),
             None => out.positional.push((out.positional.len(), v)),
         }
     }
-    out
 }
 fn warn_planned(ev: &mut Evaluator, site: &CallSite) {
+    if !site.warns {
+        return;
+    }
     let pos = Some(&site.call.position);
     for (b, name) in site.binds.iter().flatten().zip(&site.arg_names) {
         if let (Some(w), Some(name)) = (b.named_warning, name) {
@@ -220,8 +226,13 @@ fn bind(chunk: &CompiledChunk, args: Args, slots: &mut [Value], bound: &mut [boo
 /// Parameters not given take their defaults, which see the caller's $-variables. `running`: the
 /// frame is the one that runs now.
 fn apply_defaults(ev: &mut Evaluator, f: &mut VmFrame, caller: &EvalContext, running: bool) -> EvalResult<()> {
+    if f.bound.iter().all(|b| *b) {
+        return Ok(());
+    }
     let chunk = f.chunk().clone();
-    for (i, p) in chunk.params.iter().enumerate().filter(|(i, _)| !f.bound[*i]).collect::<Vec<_>>() {
+    // A copy: the defaults may use the frame.
+    let bound = std::mem::take(&mut f.bound);
+    for (i, p) in chunk.params.iter().enumerate().filter(|(i, _)| !bound[*i]) {
         let mut v = Value::Undef;
         if !chunk.default_code[i].is_empty() {
             let ctx = EvalContext {
@@ -240,6 +251,7 @@ fn apply_defaults(ev: &mut Evaluator, f: &mut VmFrame, caller: &EvalContext, run
             f.slots[p.slot] = v;
         }
     }
+    f.bound = bound;
     Ok(())
 }
 
@@ -248,7 +260,7 @@ fn apply_defaults(ev: &mut Evaluator, f: &mut VmFrame, caller: &EvalContext, run
 struct Callee<'a> {
     name: &'a SharedString,
     decl: &'a NodeRef,
-    captured: Option<&'a Rc<TrailView<Value>>>,
+    captured: Option<&'a TrailView<Value>>,
     call: &'a NodeRef,
 }
 impl Callee<'_> {
@@ -405,6 +417,9 @@ fn run(ev: &mut Evaluator, f: &mut Box<VmFrame>, base: usize) -> EvalResult<Valu
             if ins.stop_site >= 0 && ev.debugging() {
                 shown(ev, f, |ev, f| statement_stop(ev, f, &chunk, ins))?;
             }
+            if quick_step(f, &chunk, ins) {
+                continue;
+            }
             let step = if ev.hooked() && may_call_out(ins.op) {
                 shown(ev, f, |ev, f| step(ev, f, &chunk, ins))
             } else {
@@ -481,19 +496,50 @@ fn now_ms() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
+/// Most of what runs is one of these, which cannot warn, fail or call. `false`: not done, `step` must
+/// do it.
+#[inline(always)]
+fn quick_step(f: &mut VmFrame, chunk: &CompiledChunk, ins: &Instruction) -> bool {
+    let a = ins.a as usize;
+    match ins.op {
+        Op::PushConst => f.stack.push(chunk.constants[a].quick_clone()),
+        Op::PushBool => f.stack.push(Value::Bool(ins.a != 0)),
+        Op::LoadLocal => f.stack.push(f.slots[a].quick_clone()),
+        Op::StoreLocal => f.slots[a] = f.pop(),
+        Op::Binary(kind) => {
+            let [.., x, y] = &mut f.stack[..] else { return false };
+            let (Value::Num(p), Value::Num(q)) = (&*x, &*y) else { return false };
+            let Some(v) = quick_binary(kind, *p, *q) else { return false };
+            *x = v;
+            f.stack.pop();
+        }
+        Op::Jump => {
+            f.pc = a;
+            return true;
+        }
+        Op::JumpIfFalse | Op::JumpIfTrue => {
+            if truthy(&f.pop()) == (ins.op == Op::JumpIfTrue) {
+                f.pc = a;
+                return true;
+            }
+        }
+        _ => return false,
+    }
+    f.pc += 1;
+    true
+}
 fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &Instruction) -> EvalResult<Step> {
     let a = ins.a as usize;
     let pos = ins.position();
     match ins.op {
-        Op::PushConst => f.stack.push(chunk.constants[a].clone()),
-        Op::PushBool => f.stack.push(Value::Bool(ins.a != 0)),
+        Op::PushConst | Op::PushBool | Op::LoadLocal | Op::StoreLocal | Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue => {
+            unreachable!("quick_step does these")
+        }
         Op::UnknownRef => {
             let what = if ins.b != 0 { "module" } else { "function" };
             ev.warn(&format!("Ignoring unknown {what} '{}'", chunk.names[a]), pos);
             f.stack.push(Value::Undef);
         }
-        Op::LoadLocal => f.stack.push(f.slots[a].clone()),
-        Op::StoreLocal => f.slots[a] = f.pop(),
         Op::LoadDyn => {
             let name = &chunk.names[a];
             let ctx = f.ctx();
@@ -588,25 +634,7 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         }
         Op::Binary(kind) => {
             let (y, x) = (f.pop(), f.pop());
-            let quick = match (&x, &y) {
-                (Value::Num(x), Value::Num(y)) => quick_binary(kind, *x, *y),
-                _ => None,
-            };
-            let v = match quick {
-                Some(v) => v,
-                None => ev.apply_binary(kind, &x, &y, pos)?,
-            };
-            f.stack.push(v);
-        }
-        Op::Jump => {
-            f.pc = a;
-            return Ok(Step::Jumped);
-        }
-        Op::JumpIfFalse | Op::JumpIfTrue => {
-            if truthy(&f.pop()) == (ins.op == Op::JumpIfTrue) {
-                f.pc = a;
-                return Ok(Step::Jumped);
-            }
+            f.stack.push(ev.apply_binary(kind, &x, &y, pos)?);
         }
         Op::OpenLocalScope => f.slots[a..a + ins.b as usize].fill(Value::Undef),
         Op::BuildList => {
@@ -916,6 +944,7 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
     Ok(Step::Next)
 }
 
+#[inline(always)]
 fn quick_binary(kind: NodeKind, x: f64, y: f64) -> Option<Value> {
     Some(match kind {
         NodeKind::AdditionOp => Value::Num(x + y),
@@ -963,7 +992,13 @@ fn call_static(ev: &mut Evaluator, f: &mut VmFrame, site: &CallSite) -> EvalResu
         Fragments => fb::builtin_fragments(ev, &call_args(site, args), ctx, &site.call),
         Builtin | User => {
             let id = site.builtin.expect("a builtin function");
-            fb::eval_builtin_resolved(ev, id, site.declared, &site.name, &call_args(site, args), &site.call)?
+            let mut given = std::mem::take(&mut ev.spare_args);
+            fill_args(&mut given, site, args);
+            let v = fb::eval_builtin_resolved(ev, id, site.declared, &site.name, &given, &site.call);
+            given.positional.clear();
+            given.named.clear();
+            ev.spare_args = given;
+            v?
         }
     };
     f.stack.push(v);
@@ -1006,7 +1041,7 @@ fn call_module(
     decl: &NodeRef,
     call: &Call,
     name: &SharedString,
-    captured: Option<&Rc<TrailView<Value>>>,
+    captured: Option<&TrailView<Value>>,
 ) -> EvalResult<Step> {
     let bound = ev.bind_args(&decl.as_::<ModuleDeclaration>().parameters, &call.arguments, f.ctx())?;
     let ctx = ev.module_ctx(decl, &call.children, f.ctx(), bound, captured)?;

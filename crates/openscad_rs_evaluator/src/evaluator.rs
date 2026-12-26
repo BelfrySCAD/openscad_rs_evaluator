@@ -1,7 +1,7 @@
 //! One run of a script: its state, and evaluating names, operators and members.
 
 use crate::bytecode::{assert_arguments, AssertLayout, CompiledChunk};
-use crate::call_args::{arg_expr, arg_name, NamedValue};
+use crate::call_args::{arg_expr, arg_name, CallArgs, NamedValue};
 use crate::colored_body::{ColoredBody, Rgba};
 use crate::coverage::{CoverageRecorder, CoverageResult};
 use crate::csg_node::CsgRef;
@@ -139,6 +139,8 @@ pub struct Evaluator {
     pub(crate) last_ctx: Option<EvalContext>,
 
     // Compiled code.
+    /// Empty; it keeps its room for the next call of a builtin function.
+    pub(crate) spare_args: CallArgs,
     pub(crate) chunks: FxHashMap<NodeKey, Rc<CompiledChunk>>,
     stmt_chunks: FxHashMap<NodeKey, (NodeRef, Rc<CompiledChunk>)>,
     list_chunks: ListCache<Rc<CompiledChunk>>,
@@ -917,7 +919,7 @@ impl Evaluator {
             return v.clone();
         }
         let trail = c.captured_let.as_ref().map_or_else(TrailView::make_root, |l| l.open_child(false));
-        trail.binds_self.set(true);
+        trail.mark_binds_self();
         trail.set("self", Value::Object(receiver.clone()));
         let bound = Closure { captured_let: Some(trail), self_object: Some(receiver.clone()), ..(**c).clone() };
         Value::Closure(Rc::new(bound))

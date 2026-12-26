@@ -173,6 +173,8 @@ pub struct CallSite {
     /// Where render_module() looks its module up.
     pub lookup_scope: Option<ScopeId>,
     pub binds: Option<Vec<ArgBind>>,
+    /// Some of `binds` is to be warned about.
+    pub warns: bool,
 }
 
 /// A variable of an enclosing function.

@@ -507,6 +507,7 @@ impl<'a> Compiler<'a> {
             declared: None,
             lookup_scope: None,
             binds: None,
+            warns: false,
         };
         let mut is_static = left.is_some();
         if left.is_some() {
@@ -551,7 +552,9 @@ impl<'a> Compiler<'a> {
             call.arguments.iter().for_each(|a| self.expr(arg_expr(a), locals, false));
         }
         if let Some(d) = &site.decl {
-            site.binds = Some(plan_arguments(&site.arg_names, &d.as_::<FunctionDeclaration>().parameters));
+            let binds = plan_arguments(&site.arg_names, &d.as_::<FunctionDeclaration>().parameters);
+            site.warns = binds.iter().any(|b| b.named_warning.is_some() || b.too_many);
+            site.binds = Some(binds);
         }
         let op = match (is_static, tail && site.callee == Callee::User) {
             (true, true) => Op::CallFnTail,

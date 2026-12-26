@@ -135,7 +135,7 @@ impl Evaluator {
         &self,
         decl: &NodeRef,
         ctx: &EvalContext,
-        captured: Option<&Rc<TrailView<Value>>>,
+        captured: Option<&TrailView<Value>>,
         mut o: CtxOverrides,
     ) -> (EvalContext, bool) {
         let (scope, top_level) = {
@@ -165,7 +165,7 @@ impl Evaluator {
         &self,
         decl: &NodeRef,
         ctx: &EvalContext,
-        captured: Option<&Rc<TrailView<Value>>>,
+        captured: Option<&TrailView<Value>>,
     ) -> Option<EvalContext> {
         let (c, shares) = self.call_ctx_for(decl, ctx, captured, CtxOverrides::default());
         (!shares).then_some(c)
@@ -177,7 +177,7 @@ impl Evaluator {
         children: &[NodeRef],
         ctx: &EvalContext,
         bound: BoundArgs,
-        captured: Option<&Rc<TrailView<Value>>>,
+        captured: Option<&TrailView<Value>>,
     ) -> EvalResult<EvalContext> {
         let children = Rc::new(self.expand_child_statements(children, ctx)?);
         let count = children.iter().filter(|c| is_geometry_statement(c)).count();
@@ -329,7 +329,7 @@ impl Evaluator {
         &mut self,
         name: &SharedString,
         decl: &NodeRef,
-        captured: Option<&Rc<TrailView<Value>>>,
+        captured: Option<&TrailView<Value>>,
         bound: BoundArgs,
         ctx: &EvalContext,
         call: &NodeRef,

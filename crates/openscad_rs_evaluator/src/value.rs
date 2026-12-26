@@ -36,6 +36,11 @@ impl Value {
     pub fn object(pairs: Vec<(SharedString, Value)>) -> Value {
         Value::Object(Rc::new(ValueObject::new(pairs)))
     }
+    /// `clone`, quicker for a number.
+    #[inline(always)]
+    pub(crate) fn quick_clone(&self) -> Value {
+        if let Value::Num(n) = self { Value::Num(*n) } else { self.clone() }
+    }
     pub fn is_undef(&self) -> bool {
         matches!(self, Value::Undef)
     }
@@ -129,7 +134,7 @@ pub struct Closure {
     pub node: Option<NodeRef>,
     /// The `let` trail of the scope the literal was made in. Holding it keeps those bindings
     /// alive after the call that made them has returned, so a closure may outlive its maker.
-    pub captured_let: Option<Rc<TrailView<Value>>>,
+    pub captured_let: Option<TrailView<Value>>,
     pub scope: Option<ScopeId>,
     /// A declared function: `function NAME`, `function_ref("name")`.
     pub decl: Option<NodeRef>,
@@ -298,6 +303,7 @@ pub fn osc_equal(a: &Value, b: &Value) -> EvalResult<bool> {
 }
 
 /// A number for where OpenSCAD takes anything: true is 1, all else that is no number is 0.
+#[inline]
 pub fn to_double_lenient(v: &Value) -> f64 {
     match v {
         Value::Num(n) => *n,
@@ -307,6 +313,7 @@ pub fn to_double_lenient(v: &Value) -> f64 {
 }
 
 /// undef, false, 0, "", [] and {} are false; everything else, NaN too, is true.
+#[inline]
 pub fn truthy(v: &Value) -> bool {
     match v {
         Value::Undef => false,

@@ -8,12 +8,20 @@
 use crate::value::Value;
 use openscad_rs_parser::SharedString;
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Entry<T> {
     value: T,
     level: i32,
+}
+struct Level {
+    /// 0 for none, -1 for a level that is gone.
+    parent: i32,
+    /// The views of it, and the levels that read through it.
+    handles: u32,
+    /// It holds a bound method's `self`.
+    binds_self: bool,
 }
 
 pub struct ScopeTrailStorage<T> {
@@ -23,8 +31,7 @@ pub struct ScopeTrailStorage<T> {
     stacks: Vec<Vec<Entry<T>>>,
     /// By level: the names bound at it. Slots keep their room for the next level of that number.
     dirty: Vec<Vec<u32>>,
-    /// By level: its parent, 0 for none, -1 for a level that is gone.
-    parent: Vec<i32>,
+    levels: Vec<Level>,
 }
 
 impl<T> Default for ScopeTrailStorage<T> {
@@ -34,7 +41,7 @@ impl<T> Default for ScopeTrailStorage<T> {
             names: vec![],
             stacks: vec![],
             dirty: vec![vec![]],
-            parent: vec![0],
+            levels: vec![Level { parent: 0, handles: 0, binds_self: false }],
         }
     }
 }
@@ -46,11 +53,11 @@ impl<T: Clone> ScopeTrailStorage<T> {
 
     /// `parent`: the level reads continue at, 0 for none.
     pub fn open_level(&mut self, parent: i32) -> i32 {
-        self.parent.push(parent);
-        if self.dirty.len() < self.parent.len() {
+        self.levels.push(Level { parent, handles: 1, binds_self: false });
+        if self.dirty.len() < self.levels.len() {
             self.dirty.push(vec![]);
         }
-        self.parent.len() as i32 - 1
+        self.levels.len() as i32 - 1
     }
 
     fn id_for(&mut self, name: &str) -> usize {
@@ -99,9 +106,9 @@ impl<T: Clone> ScopeTrailStorage<T> {
     /// Marks a level gone. Dead levels at the end give their numbers back; a live one never
     /// changes its own, so a name's entries stay ascending.
     fn close_level(&mut self, level: i32) {
-        self.parent[level as usize] = -1;
-        while self.parent.last() == Some(&-1) {
-            self.parent.pop();
+        self.levels[level as usize].parent = -1;
+        while self.levels.last().is_some_and(|l| l.parent == -1) {
+            self.levels.pop();
         }
     }
     pub fn pop_level(&mut self, level: i32) {
@@ -119,7 +126,7 @@ impl<T: Clone> ScopeTrailStorage<T> {
             match e.level.cmp(&ancestor) {
                 std::cmp::Ordering::Greater => drop(entries.next()),
                 std::cmp::Ordering::Equal => return Some(&entries.next()?.value),
-                std::cmp::Ordering::Less => ancestor = self.parent[ancestor as usize],
+                std::cmp::Ordering::Less => ancestor = self.levels[ancestor as usize].parent,
             }
         }
         None
@@ -147,7 +154,7 @@ impl<T: Clone> ScopeTrailStorage<T> {
         merge: impl Fn(&T, Option<&T>) -> T,
     ) -> Vec<T> {
         let chain = |from: i32| {
-            std::iter::successors(Some(from), |l| Some(self.parent[*l as usize])).take_while(|l| *l > 0)
+            std::iter::successors(Some(from), |l| Some(self.levels[*l as usize].parent)).take_while(|l| *l > 0)
         };
         // dst normally sits straight on the nearest level both chains share. Then only names bound
         // on a level that src's chain alone has, or on dst itself, can differ.
@@ -180,36 +187,36 @@ impl<T: Clone> ScopeTrailStorage<T> {
     }
     #[doc(hidden)]
     pub fn debug_level_slots_for_testing(&self) -> usize {
-        self.parent.len()
+        self.levels.len()
     }
 }
 
-/// A handle on one level. Writes go to that level; reads walk outwards from it.
+/// A handle on one level. Writes go to that level; reads walk outwards from it. It keeps the level,
+/// and that keeps the ones it reads through.
 pub struct TrailView<T: Clone> {
     storage: Rc<RefCell<ScopeTrailStorage<T>>>,
     level: i32,
-    /// Holding a level keeps the ones it reads through.
-    parent: Option<Rc<TrailView<T>>>,
-    /// Set on the level that holds a bound method's `self`.
-    pub binds_self: Cell<bool>,
 }
 
 impl<T: Clone> TrailView<T> {
-    pub fn make_root() -> Rc<Self> {
+    pub fn make_root() -> Self {
         let mut storage = ScopeTrailStorage::new();
         let level = storage.open_level(0);
-        let storage = Rc::new(RefCell::new(storage));
-        Rc::new(TrailView { storage, level, parent: None, binds_self: Cell::new(false) })
+        TrailView { storage: Rc::new(RefCell::new(storage)), level }
     }
     /// A new level. An isolated one sees nothing of this one.
-    pub fn open_child(self: &Rc<Self>, isolate: bool) -> Rc<Self> {
-        let level = self.storage.borrow_mut().open_level(if isolate { 0 } else { self.level });
-        Rc::new(TrailView {
-            storage: self.storage.clone(),
-            level,
-            parent: (!isolate).then(|| self.clone()),
-            binds_self: Cell::new(false),
-        })
+    pub fn open_child(&self, isolate: bool) -> Self {
+        let mut s = self.storage.borrow_mut();
+        let level = if isolate {
+            s.open_level(0)
+        } else {
+            s.levels[self.level as usize].handles += 1;
+            s.open_level(self.level)
+        };
+        TrailView { storage: self.storage.clone(), level }
+    }
+    pub fn mark_binds_self(&self) {
+        self.storage.borrow_mut().levels[self.level as usize].binds_self = true;
     }
     pub fn set(&self, name: &str, value: T) {
         let replaced = self.storage.borrow_mut().set(name, value, self.level);
@@ -233,25 +240,38 @@ impl<T: Clone> TrailView<T> {
         drop(replaced);
     }
     pub fn inside_bound_method(&self) -> bool {
-        std::iter::successors(Some(self), |v| v.parent.as_deref()).any(|v| v.binds_self.get())
+        let s = self.storage.borrow();
+        let level = |l: i32| (l > 0).then(|| &s.levels[l as usize]);
+        std::iter::successors(level(self.level), |l| level(l.parent)).any(|l| l.binds_self)
     }
 }
 
+impl<T: Clone> Clone for TrailView<T> {
+    fn clone(&self) -> Self {
+        self.storage.borrow_mut().levels[self.level as usize].handles += 1;
+        TrailView { storage: self.storage.clone(), level: self.level }
+    }
+}
 impl<T: Clone> Drop for TrailView<T> {
     fn drop(&mut self) {
-        // One at a time, each dropped with the storage free: a closure among them may hold the
-        // last handle on another level.
-        loop {
-            let binding = self.storage.borrow_mut().pop_binding(self.level);
-            if binding.is_none() {
+        let mut s = self.storage.borrow_mut();
+        let mut level = self.level;
+        while level > 0 {
+            let l = &mut s.levels[level as usize];
+            l.handles -= 1;
+            if l.handles > 0 {
                 break;
             }
-        }
-        self.storage.borrow_mut().close_level(self.level);
-        // Not natively recursive: a chain of parents may be long.
-        let mut next = self.parent.take();
-        while let Some(mut view) = next {
-            next = Rc::get_mut(&mut view).and_then(|v| v.parent.take());
+            let parent = l.parent;
+            // One at a time, each dropped with the storage free: a closure among them may hold the
+            // last handle on another level.
+            while let Some(binding) = s.pop_binding(level) {
+                drop(s);
+                drop(binding);
+                s = self.storage.borrow_mut();
+            }
+            s.close_level(level);
+            level = parent;
         }
     }
 }
@@ -267,7 +287,7 @@ pub struct DynEntry {
 /// The $-variables. The value and the "script assigned it" mark are written on their own, and
 /// each write keeps the other as it is seen from here.
 #[derive(Clone)]
-pub struct DynView(pub Rc<TrailView<DynEntry>>);
+pub struct DynView(pub TrailView<DynEntry>);
 
 impl DynView {
     pub fn make_root() -> Self {

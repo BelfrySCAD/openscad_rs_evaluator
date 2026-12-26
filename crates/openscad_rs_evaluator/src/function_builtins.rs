@@ -202,8 +202,8 @@ fn eval_in_order(
     if !check_args(ev, name, id, args, pos) {
         return Ok(Value::Undef);
     }
-    let arg = |i: usize| args.find_positional(i).cloned().unwrap_or_default();
-    let num = |i: usize| to_double_lenient(&arg(i));
+    let arg = |i: usize| args.positional_at(i);
+    let num = |i: usize| to_double_lenient(arg(i));
     let x = num(0);
     Ok(match id {
         TextMetrics => text::builtin_textmetrics(ev, args, pos),
@@ -229,17 +229,17 @@ fn eval_in_order(
         Max => extreme(args, |a, b| a < b),
         Min => extreme(args, |a, b| b < a),
         Pow => power(x, num(1)).into(),
-        Norm => match numbers(&arg(0)) {
+        Norm => match numbers(arg(0)) {
             Some(v) => v.iter().fold(0.0, |s, x| s + x * x).sqrt().into(),
             None => {
                 ev.warn("Incorrect arguments to norm()", pos);
                 Value::Undef
             }
         },
-        Cross => cross(ev, &arg(0), &arg(1), pos),
+        Cross => cross(ev, arg(0), arg(1), pos),
         Rands => {
             ev.rands_calls += 1;
-            rands(ev, x, num(1), num(2), &arg(3), pos)
+            rands(ev, x, num(1), num(2), arg(3), pos)
         }
         Concat => concat(args),
         Len => match arg(0) {
@@ -274,12 +274,12 @@ fn eval_in_order(
         IsModule => arg(0).as_closure().is_some_and(|c| c.is_module()).into(),
         IsObject => arg(0).as_object().is_some().into(),
         Search => search(ev, args, pos)?,
-        Lookup => lookup(ev, x, &arg(1), pos),
+        Lookup => lookup(ev, x, arg(1), pos),
         HasKey => {
             let (o, k) = (args.get(0, "object"), args.get(1, "key"));
             o.as_object().zip(k.as_str()).map_or(Value::Undef, |(o, k)| o.find(k).is_some().into())
         }
-        LinearSolve => linear_solve(ev, &arg(0), &arg(1), pos),
+        LinearSolve => linear_solve(ev, arg(0), arg(1), pos),
         SupportedFeature => arg(0).as_str().map_or(0.0, |s| feature_level(s)).into(),
         Version => Value::nums([2026.0, 1.0, 1.0]),
         VersionNum => match args.find_positional(0) {

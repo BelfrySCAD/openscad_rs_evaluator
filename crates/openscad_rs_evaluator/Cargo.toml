@@ -8,7 +8,7 @@ description = "Evaluates OpenSCAD scripts to 3D geometry"
 [dependencies]
 openscad_rs_parser = { path = "../openscad_rs_parser" }
 rustc-hash = "2"
-manifold-rust = { version = "0.19.10", features = ["parallel"] }
+manifold-rust = { path = "../../vendor/manifold-rust", features = ["parallel"] }
 # Not 2.x: it changed how crossings are found, and no longer gives the points that C++ Clipper2 gives.
 # A patched copy, as 1.3.0 can fill a small hole of a union: see its PATCH.md.
 clipper2-rust = { path = "../../vendor/clipper2-rust" }

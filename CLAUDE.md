@@ -37,6 +37,9 @@ A Rust port of `openscad_cpp_evaluator` 1.75.2 (commit `3e46b97`) and `openscad_
   that assumes an 8 MB stack. `.cargo/config.toml` gives test threads that.
 - A hook or a callback cannot throw. It answers `stop`, or the checkpoint hook returns an error.
 
+- Speed: compare instructions retired (`/usr/bin/time -l`), and the STL must stay the same. What runs
+  most is `quick_step` in `vm.rs`; a call must not allocate (`TrailView` is a counted level, not an `Rc`).
+
 ## Kept on purpose
 
 - A function captured by `let` in a module can miss itself in its own body, as in C++.
@@ -47,7 +50,7 @@ A Rust port of `openscad_cpp_evaluator` 1.75.2 (commit `3e46b97`) and `openscad_
   It is a patched copy, `vendor/clipper2-rust`: 1.3.0 can fill a small hole of a union (its `PATCH.md`).
 - C++ on arm64 fuses multiply-adds and Rust does not, so last digits differ. To compare, build the
   C++ with `-ffp-contract=off`.
-- `manifold-rust` ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other
+- `manifold-rust` (`vendor/`, patched for speed: its `PATCH.md`) ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other
   triangles.
 - `text()`: a few fonts kern or hint a little differently (`harfrust`, `skrifa`).
 - `mesh_repair()`: where holes share a corner, C++ takes either way round (`multimap::find`) and Rust

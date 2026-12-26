@@ -19,9 +19,9 @@ pub struct EvalContext {
     pub scopes: ScopeCell,
     /// The $-variables, which reach from a caller into what it calls.
     pub dyn_: DynView,
-    pub let_: Rc<TrailView<Value>>,
+    pub let_: TrailView<Value>,
     /// Where each $-variable of this scope was assigned.
-    pub dyn_positions: Rc<TrailView<NodeRef>>,
+    pub dyn_positions: TrailView<NodeRef>,
     pub color: Option<Color>,
     /// The children the running module was called with, and the context they belong to.
     pub children_nodes: Rc<NodeList>,
@@ -37,6 +37,10 @@ pub struct CtxOverrides {
     pub color: Option<Color>,
     pub children_nodes: Option<Rc<NodeList>>,
     pub children_caller_ctx: Option<Rc<EvalContext>>,
+}
+thread_local! {
+    /// Saves making one for each call. No tree node or value holds it, so it stays on its thread.
+    static NO_CHILDREN: Rc<NodeList> = Rc::default();
 }
 impl From<Option<ScopeId>> for CtxOverrides {
     fn from(scope: Option<ScopeId>) -> Self {
@@ -82,7 +86,7 @@ impl EvalContext {
         EvalContext { scope, ..self.clone() }
     }
 
-    fn derive(&self, let_: Rc<TrailView<Value>>, o: CtxOverrides) -> EvalContext {
+    fn derive(&self, let_: TrailView<Value>, o: CtxOverrides) -> EvalContext {
         EvalContext {
             scope: o.scope.or(self.scope),
             scopes: self.scopes.clone(),
@@ -90,7 +94,7 @@ impl EvalContext {
             let_,
             dyn_positions: self.dyn_positions.open_child(true),
             color: o.color.or(self.color),
-            children_nodes: o.children_nodes.unwrap_or_default(),
+            children_nodes: o.children_nodes.unwrap_or_else(|| NO_CHILDREN.with(Rc::clone)),
             children_caller_ctx: o.children_caller_ctx,
             via_children: false,
         }
@@ -111,7 +115,7 @@ impl EvalContext {
 
     /// The body of a call to a closure that has outlived its maker: it sees what it captured,
     /// and the $-variables of whoever calls it.
-    pub fn call_ctx_from_captured_let(&self, captured: &Rc<TrailView<Value>>, o: CtxOverrides) -> EvalContext {
+    pub fn call_ctx_from_captured_let(&self, captured: &TrailView<Value>, o: CtxOverrides) -> EvalContext {
         self.derive(captured.open_child(false), o)
     }
 
