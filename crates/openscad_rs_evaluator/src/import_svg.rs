@@ -219,6 +219,12 @@ impl Stroke {
     /// straight outline are dropped.
     fn outline(&self, line: &[Pt], out: &mut Vec<Path>) -> Load {
         const GRID: f64 = (1 << 27) as f64;
+        // Clipper's own limit. It panics on what is larger; a miter reaches out by twice the offset.
+        const MAX_COORD: f64 = (i64::MAX >> 2) as f64;
+        let reach = line.iter().flatten().fold(0.0, |m: f64, c| m.max(c.abs())) + self.width;
+        if reach * GRID > MAX_COORD {
+            return Err(RANGE_ERROR.into());
+        }
         let on_grid = |c: f64| (c * GRID).round() as i64;
         let line: Path64 = line.iter().map(|p| Point64::new(on_grid(p[0]), on_grid(p[1]))).collect();
         let mut offset = ClipperOffset::new_default();

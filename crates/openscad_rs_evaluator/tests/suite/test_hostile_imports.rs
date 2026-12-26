@@ -180,3 +180,14 @@ fn HostileImports__SvgUseClonesOfALargeGroupAreRefused() {
         format!("{SVG} xmlns:xlink='http://www.w3.org/1999/xlink'><defs><g id='d'>{circles}</g></defs>{uses}</svg>");
     assert!(load_error(svg, "clones.svg", text).contains("expands to more than"));
 }
+
+// Not in the C++ tests: the Clipper crate panics on what is past its range.
+#[test]
+fn HostileImports__SvgStrokePastTheRangeOfTheGridIsRefused() {
+    for points in ["0,0 1e999,5 3,3", "0,0 -1e300,5", "3e10,0 4e10,5"] {
+        let text = format!("{SVG}><polyline points='{points}'/></svg>");
+        assert_eq!(load_error(svg, "range.svg", text), "Values exceed permitted range");
+    }
+    let text = format!("{SVG}><polyline points='0,0 5,5' stroke-width='1e300'/></svg>");
+    assert_eq!(load_error(svg, "wide.svg", text), "Values exceed permitted range");
+}
