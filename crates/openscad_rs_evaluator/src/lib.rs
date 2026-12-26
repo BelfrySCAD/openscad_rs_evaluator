@@ -46,7 +46,6 @@ pub mod value;
 pub mod vm;
 pub mod walk;
 pub mod welded_union;
-pub mod zip_stored;
 pub mod xkcd_colors;
 pub mod zip_stored;
 
