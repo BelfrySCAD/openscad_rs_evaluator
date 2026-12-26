@@ -110,7 +110,8 @@ impl Evaluator {
             .module_ctx(&decl, &[], ctx, bound, captured.as_ref())
             .and_then(|mut inner| self.run_user_module(&decl, &mut inner, node, &shown));
         let tree = self.tree_stack.pop().unwrap_or_default();
-        let r = run.and_then(|()| self.measure_tree(&tree, node));
+        // Asks once more: a warning during the measuring is a place where a host may cancel.
+        let r = run.and_then(|()| self.measure_tree(&tree, node)).and_then(|v| self.check_cancel().map(|()| v));
         self.measuring = saved;
         r
     }

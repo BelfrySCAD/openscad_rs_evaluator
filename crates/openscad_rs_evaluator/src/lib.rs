@@ -24,6 +24,7 @@ pub mod font_provider;
 pub mod format_closure;
 pub mod function_builtins;
 pub mod geom;
+mod heap;
 pub mod hash_order;
 pub mod import_dxf;
 pub mod import_mesh;

@@ -14,6 +14,7 @@ harfrust = "0.16"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png"] }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 robust = "1"
+boostvoronoi = "0.12"
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 skrifa = "0.50"
