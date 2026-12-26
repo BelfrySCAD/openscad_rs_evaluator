@@ -106,7 +106,7 @@ fn Offset3D__TouchingAtExactlyTheDistanceJoinsEveryContact() {
     // Minkowski sum joins only one of them there (genus 0).
     let P =
         "difference() { difference() { difference() { union() { union() { union() { cube(8); translate([2, -2, -2]) cube([5, 1, 4]); } translate([3, 3, -2]) cube([5, 4, 6]); } translate([6, 6, -1]) cube([2, 6, 4]); } translate([2, 7, -1]) cube([5, 6, 6]); } translate([4, 2, 5]) cube([3, 1, 3]); } translate([2, -1, -2]) cube([2, 6, 6]); }";
-    let o = solid(&format!("offset(delta=0.5, chamfer=true) {PART}"));
+    let o = solid(&format!("offset(delta=0.5, chamfer=true) {P}"));
     assert_eq!(o.decompose().len(), 1);
     assert_eq!(o.genus(), 1);
     assert_near!(o.volume(), 818.75, 1e-6 * 818.75);
