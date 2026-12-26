@@ -7,6 +7,7 @@ mod test_bytecode_compiler;
 mod test_children_separate;
 mod test_control_flow;
 mod test_coverage;
+mod test_debug_hooks;
 mod test_deep_values;
 mod test_eval_context;
 mod test_expr_eval;
