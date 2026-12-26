@@ -25,7 +25,7 @@ pub(crate) mod prelude {
     pub use crate::colored_body::*;
     pub use crate::csg_node::{CsgNode, CsgParams, CsgRef};
     pub use crate::eval_context::{CtxOverrides, EvalContext};
-    pub use crate::eval_error::{EvalError, EvalResult};
+    pub use crate::eval_error::EvalResult;
     pub use crate::evaluator::{flatten_bodies, Evaluator};
     pub use crate::geom::*;
     pub use crate::value::*;
