@@ -296,6 +296,7 @@ impl Evaluator {
             origin: &pos.origin,
             call_stack: &self.call_stack,
             frames: &|| self.build_debug_frames(Some(ctx)),
+            children_positions: self.last_children_positions.as_deref(),
         });
         for (k, v) in action.mods {
             if !self.set_vm_slot(&k, &v) {
