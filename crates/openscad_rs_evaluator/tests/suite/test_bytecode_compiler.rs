@@ -895,6 +895,17 @@ fn ModuleBodyCompiles__IndexedThenBareChildrenForwardingDoNotShareACachedChunk()
     assert_eq!(e.bodies.len(), 3);
 }
 
+// Two selections of one length that begin with the same child: the second one
+// used to draw the first one's children, as the key was (front, size) only.
+#[test]
+fn ModuleBodyCompiles__SelectionsWithTheSameFirstChildDoNotShareACachedChunk() {
+    let e = eval_src(
+        "module m() { children([0,1]); children([0,2]); children([0,0]); }\nm() { cube(1); cube(2); cube(3); }",
+    );
+    let volumes: Vec<f64> = e.bodies.iter().map(|b| b.solid().volume().round()).collect();
+    assert_eq!(volumes, [1.0, 8.0, 1.0, 27.0, 1.0, 1.0]);
+}
+
 #[test]
 fn ModuleBodyCompiles__RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitCompiled() {
     let e = eval_src("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(10000);");

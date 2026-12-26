@@ -31,7 +31,23 @@ pub type NodeKey = *const Node;
 pub fn key(n: &NodeRef) -> NodeKey {
     Arc::as_ptr(n)
 }
-type ListKey = (NodeKey, usize);
+/// Something kept for each list of statements. The key is the first statement and the length; lists
+/// that share it, as `children([0,1])` and `children([0,2])` do, are told apart by the whole list.
+struct ListCache<T>(FxHashMap<(NodeKey, usize), Vec<(NodeList, T)>>);
+impl<T> Default for ListCache<T> {
+    fn default() -> Self {
+        ListCache(FxHashMap::default())
+    }
+}
+impl<T: Clone> ListCache<T> {
+    fn get(&self, list: &[NodeRef]) -> Option<T> {
+        let same = |l: &NodeList| l.iter().zip(list).all(|(a, b)| Arc::ptr_eq(a, b));
+        self.0.get(&(key(&list[0]), list.len()))?.iter().find(|(l, _)| same(l)).map(|(_, v)| v.clone())
+    }
+    fn insert(&mut self, list: &[NodeRef], v: T) {
+        self.0.entry((key(&list[0]), list.len())).or_default().push((list.to_vec(), v));
+    }
+}
 
 /// One call site on the way to a piece of geometry.
 #[derive(Clone)]
@@ -125,8 +141,8 @@ pub struct Evaluator {
     // Compiled code.
     pub(crate) chunks: FxHashMap<NodeKey, Rc<CompiledChunk>>,
     stmt_chunks: FxHashMap<NodeKey, (NodeRef, Rc<CompiledChunk>)>,
-    list_chunks: FxHashMap<ListKey, (NodeRef, Rc<CompiledChunk>)>,
-    merged_lists: FxHashMap<ListKey, (NodeRef, Option<Rc<NodeList>>)>,
+    list_chunks: ListCache<Rc<CompiledChunk>>,
+    merged_lists: ListCache<Option<Rc<NodeList>>>,
     uses_self: FxHashMap<NodeKey, (NodeRef, bool)>,
 
     // Files the script uses or imports.
@@ -503,19 +519,18 @@ impl Evaluator {
         self.scopes.as_ref().and_then(|s| s.borrow().get(node))
     }
     pub(crate) fn list_chunk(&mut self, stmts: &[NodeRef]) -> Rc<CompiledChunk> {
-        let k = (key(&stmts[0]), stmts.len());
-        if let Some((_, c)) = self.list_chunks.get(&k) {
-            return c.clone();
+        if let Some(c) = self.list_chunks.get(stmts) {
+            return c;
         }
         let chunk = crate::compiler::compile_statements(stmts, self.scope_of(&stmts[0]), &self.compiler());
         let chunk = self.keep_chunk(chunk);
-        self.list_chunks.insert(k, (stmts[0].clone(), chunk.clone()));
+        self.list_chunks.insert(stmts, chunk.clone());
         chunk
     }
     pub(crate) fn clear_pass_caches(&mut self) {
         self.stmt_chunks.clear();
-        self.list_chunks.clear();
-        self.merged_lists.clear();
+        self.list_chunks.0.clear();
+        self.merged_lists.0.clear();
     }
     /// Outside a run, what was compiled for one call is not kept for the next.
     fn in_pass<T>(&mut self, f: impl FnOnce(&mut Self) -> EvalResult<T>) -> EvalResult<T> {
@@ -548,13 +563,14 @@ impl Evaluator {
 
     pub fn eval_children(&mut self, children: &[NodeRef], ctx: &EvalContext) -> EvalResult<()> {
         self.in_pass(|ev| {
-            let Some(first) = children.first() else { return Ok(()) };
-            let k = (key(first), children.len());
-            let merged = match ev.merged_lists.get(&k) {
-                Some((_, m)) => m.clone(),
+            if children.is_empty() {
+                return Ok(());
+            }
+            let merged = match ev.merged_lists.get(children) {
+                Some(m) => m,
                 None => {
                     let m = merge_reassignments(children, None).map(Rc::new);
-                    ev.merged_lists.insert(k, (first.clone(), m.clone()));
+                    ev.merged_lists.insert(children, m.clone());
                     m
                 }
             };

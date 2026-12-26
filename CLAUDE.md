@@ -36,9 +36,6 @@ A Rust port of `openscad_cpp_evaluator` 1.75.0 (commit `709755b`) and `openscad_
 
 ## Kept on purpose
 
-- `children([0,1]); children([0,2]);` in one module draws the first list twice: the compiled list is
-  found by its first node and its length only. The C++ version does the same
-  (`lookupOrCompileChildrenListChunk`). Fix both together.
 - A function captured by `let` in a module can miss itself in its own body, as in C++.
 
 ## Known differences from C++
