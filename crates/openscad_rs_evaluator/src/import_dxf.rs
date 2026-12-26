@@ -8,10 +8,11 @@ use crate::geom::{SimplePolygon, Vec2};
 use crate::hash_order::hash_order;
 use crate::import_text::*;
 use crate::segments::Discretizer;
+use openscad_rs_parser::utf8_path;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
-use std::path::{Component, PathBuf};
+use std::path::is_separator;
 
 pub struct DxfOptions {
     pub layer: Option<String>,
@@ -434,12 +435,13 @@ fn group_code(s: &str) -> Option<i64> {
 
 /// The path as seen from the current directory, going by its text alone.
 fn shown_path(path: &str) -> String {
-    let base = std::env::current_dir().unwrap_or_default();
-    let full = base.join(path);
-    let shared = full.components().zip(base.components()).take_while(|(a, b)| a == b).count();
-    let up = base.components().skip(shared).map(|_| Component::ParentDir);
-    let shown: PathBuf = up.chain(full.components().skip(shared)).collect();
-    if shown.as_os_str().is_empty() { ".".into() } else { shown.to_string_lossy().into_owned() }
+    let cwd = std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned();
+    let full = utf8_path::absolute(path);
+    let parts = |p: &'_ str| p.split(is_separator).filter(|s| !s.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (full, cwd) = (parts(&full), parts(&cwd));
+    let shared = full.iter().zip(&cwd).take_while(|(a, b)| a == b).count();
+    let up = cwd[shared..].iter().map(|_| "..");
+    up.chain(full[shared..].iter().map(String::as_str)).collect::<Vec<_>>().join("/")
 }
 
 pub fn load_dxf(path: &str, options: &DxfOptions) -> Load<DxfImport> {

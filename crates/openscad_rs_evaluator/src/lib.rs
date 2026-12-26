@@ -27,6 +27,7 @@ pub mod geom;
 mod heap;
 pub mod hash_order;
 pub mod import_dxf;
+pub mod import_json;
 pub mod import_mesh;
 pub mod import_scene;
 pub mod import_surface;

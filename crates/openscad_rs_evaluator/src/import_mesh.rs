@@ -14,6 +14,10 @@ pub struct LoadedMesh {
 }
 type Load<T = LoadedMesh> = Result<T, String>;
 
+/// Equal for points at exactly the same place: adding 0 makes 0 of -0.
+pub fn place_key(v: &[f64; 3]) -> [u64; 3] {
+    v.map(|c| (c + 0.0).to_bits())
+}
 /// Merges vertices at exactly the same place, and no others: close ones are for repair=true.
 /// A face that names a missing vertex is an error.
 pub fn weld_vertices(verts: &[[f64; 3]], tris: &[[i32; 3]]) -> Load {
@@ -21,8 +25,7 @@ pub fn weld_vertices(verts: &[[f64; 3]], tris: &[[i32; 3]]) -> Load {
     let mut out = LoadedMesh::default();
     let mut new_index = Vec::with_capacity(verts.len());
     for v in verts {
-        // Adding 0 makes -0 the same key as 0.
-        let index = *seen.entry(v.map(|c| (c + 0.0).to_bits())).or_insert(out.verts.len() as i32);
+        let index = *seen.entry(place_key(v)).or_insert(out.verts.len() as i32);
         if index as usize == out.verts.len() {
             out.verts.push(*v);
         }
