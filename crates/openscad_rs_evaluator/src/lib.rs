@@ -22,6 +22,8 @@ pub mod font_provider;
 pub mod format_closure;
 pub mod function_builtins;
 pub mod geom;
+pub mod hash_order;
+pub mod import_dxf;
 pub mod import_mesh;
 pub mod import_scene;
 pub mod import_text;
