@@ -8,6 +8,7 @@ pub mod dxf_dim;
 pub mod export_as;
 pub mod extrude;
 pub mod import;
+pub mod levelset;
 pub mod modifiers;
 pub mod offset3d;
 pub mod primitives_2d;
