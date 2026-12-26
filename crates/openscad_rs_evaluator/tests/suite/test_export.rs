@@ -140,7 +140,7 @@ fn ExportAmf__TwoObjectsSharingAColourShareOneMaterial() {
     // single material entry rather than each declaring their own.
     let bodies = bodies_of("color(\"red\") cube(2); translate([10,0,0]) color(\"red\") cube(2);");
     let path = temp_path("shared.amf");
-    let mut opts = ExportOptions { split_components: true, ..Default::default() };
+    let opts = ExportOptions { split_components: true, ..Default::default() };
     export_model(&path, &bodies, &opts).unwrap();
 
     let xml = read_text(&path);
@@ -170,7 +170,7 @@ fn ExportSplit__DisjointPiecesAreOneObjectByDefault() {
 fn ExportSplit__DisjointPiecesSplitWhenAsked() {
     let bodies = bodies_of("cube(10); translate([20,0,0]) cube(10); translate([40,0,0]) cube(10);");
     let path = temp_path("split.amf");
-    let mut opts = ExportOptions { split_components: true, ..Default::default() };
+    let opts = ExportOptions { split_components: true, ..Default::default() };
     export_model(&path, &bodies, &opts).unwrap();
 
     let xml = read_text(&path);
@@ -338,7 +338,7 @@ fn ExportSvg__PageIsStrokePaddedBoundsRoundedOutward() {
 
 #[test]
 fn ExportSvg__NoStrokeMeansNoStrokePadding() {
-    let mut opts = ExportSvgOptions { stroke: false, ..Default::default() };
+    let opts = ExportSvgOptions { stroke: false, ..Default::default() };
     let text = svg_with("square([70.4, 25.3]);", "page_nostroke.svg", &opts);
     assert_eq!(
         first_line_containing(&text, "<svg "),
@@ -350,7 +350,7 @@ fn ExportSvg__NoStrokeMeansNoStrokePadding() {
 
 #[test]
 fn ExportSvg__WiderStrokeGrowsThePage() {
-    let mut opts = ExportSvgOptions { stroke_width: 4.0, ..Default::default() };
+    let opts = ExportSvgOptions { stroke_width: 4.0, ..Default::default() };
     let text = svg_with("square([70.4, 25.3]);", "page_wide.svg", &opts);
     assert_eq!(
         first_line_containing(&text, "<svg "),
@@ -390,7 +390,7 @@ fn ExportSvg__DisjointShapesShareOneBodyAndOnePath() {
 
 #[test]
 fn ExportSvg__StrokeAndFillOptionsReachTheFile() {
-    let mut opts = ExportSvgOptions {
+    let opts = ExportSvgOptions {
         fill: true,
         fill_color: "#ffcc00".into(),
         stroke_color: "red".into(),
@@ -844,7 +844,7 @@ fn ExportPdf__PaperSizeAndOrientation() {
     assert!(pdf_with("square(10);", "land.pdf", &land).file.contains("/MediaBox [0 0 792 612]"));
 
     // AUTO follows the model: wider than tall means landscape.
-    let mut auto_orient = ExportPdfOptions { orientation: Orientation::Auto, ..Default::default() };
+    let auto_orient = ExportPdfOptions { orientation: Orientation::Auto, ..Default::default() };
     assert!(pdf_with("square([200,20]);", "auto_wide.pdf", &auto_orient).file.contains("/MediaBox [0 0 842 595]"));
     assert!(pdf_with("square([20,200]);", "auto_tall.pdf", &auto_orient).file.contains("/MediaBox [0 0 595 842]"));
 }
@@ -879,7 +879,7 @@ fn ExportPdf__TheZeroTickSitsOnTheModelOrigin() {
 
 #[test]
 fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
-    let mut opts = ExportPdfOptions { show_scale: false, ..Default::default() };
+    let opts = ExportPdfOptions { show_scale: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "noscale.pdf", &opts);
     assert!(!pdf.content.contains("Scale is to calibrate"));
     assert!(!pdf.content.contains(" Tj"));
@@ -887,7 +887,7 @@ fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
 
 #[test]
 fn ExportPdf__TheCaptionCanBeDroppedWithoutDroppingTheRuler() {
-    let mut opts = ExportPdfOptions { show_scale_msg: false, ..Default::default() };
+    let opts = ExportPdfOptions { show_scale_msg: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "nomsg.pdf", &opts);
     assert!(!pdf.content.contains("Scale is to calibrate"));
     assert!(pdf.content.contains("(20) Tj"));
@@ -917,7 +917,7 @@ fn ExportPdf__FilenameIsDrawnOnlyWhenAskedForAndSupplied() {
 
 #[test]
 fn ExportPdf__FillAndStrokeReachTheContentStream() {
-    let mut opts = ExportPdfOptions {
+    let opts = ExportPdfOptions {
         fill: true,
         fill_color: "red".into(),
         stroke_color: "blue".into(),
@@ -1336,14 +1336,14 @@ fn ExportModelRouting__ScenerySkippedAndAnOpenShellWrittenAsIs() {
 #[test]
 fn ExportModelRouting__FormatOptionExtensionsAndEmptyModels() {
     let cube = bodies_of("cube(1);");
-    let mut off = ExportOptions { format: "off".into(), ..Default::default() };
+    let off = ExportOptions { format: "off".into(), ..Default::default() };
     // no dot, and it overrides the name's
     let dat = temp_path("cube.dat");
     export_model(&dat, &cube, &off).unwrap();
     assert_eq!(&read_text(&dat)[..4], "OFF\n");
     std::fs::remove_file(&dat).unwrap();
 
-    let mut ascii = ExportOptions { ascii_stl: true, ..Default::default() };
+    let ascii = ExportOptions { ascii_stl: true, ..Default::default() };
     let stl = temp_path("cube_ascii.stl");
     export_model(&stl, &cube, &ascii).unwrap();
     let text = read_text(&stl);
@@ -1483,7 +1483,7 @@ fn ExportPdf__TooTallAloneIsAlsoWarnedAbout() {
 // a control character as much as a UTF-8 byte.
 #[test]
 fn ExportPdf__SubjectAndKeywordsAreEscapedLiteralStrings() {
-    let mut opts =
+    let opts =
         ExportPdfOptions { meta_subject: "s(a)\\bé".into(), meta_keywords: "k1,\tk2".into(), ..Default::default() };
     let pdf = pdf_with("square(10);", "subject.pdf", &opts);
     assert!(pdf.file.contains("/Subject (s\\(a\\)\\\\b)"));

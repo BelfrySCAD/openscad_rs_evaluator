@@ -1,5 +1,4 @@
 use crate::common::*;
-use openscad_rs_evaluator::bytecode::*;
 use openscad_rs_evaluator::compiler::*;
 
 fn setup(scope: &Scope) -> Setup {

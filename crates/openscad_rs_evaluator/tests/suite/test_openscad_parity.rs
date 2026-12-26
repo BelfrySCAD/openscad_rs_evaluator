@@ -642,7 +642,7 @@ fn Parity2026_11__InsideOutPolyhedronIsFlippedWithAWarning() {
 // volume: the solid is left as written, and nothing warns, as in RC1.
 #[test]
 fn Parity2026_11__OverflowingVolumeIsNotInsideOut() {
-    let mut r = run(
+    let r = run(
         "polyhedron(points=[[0,0,0],[1e300,0,0],[0,1e300,0],[0,0,1e300]], faces=[[0,1,2],[0,3,1],[0,2,3],[1,3,2]]);",
     );
     assert!(!(logged(&r, "inside out")));
@@ -674,7 +674,7 @@ fn Parity2026_11__OffWithoutItsKeywordImports() {
     let file =
         TempFile::new("parity_bare.off", "4 4 0\n0 0 0\n10 0 0\n0 10 0\n0 0 10\n3 0 2 1\n3 0 1 3\n3 0 3 2\n3 1 2 3\n");
     let path = &file.0;
-    let mut r = run(&format!("import(\"{path}\");"));
+    let r = run(&format!("import(\"{path}\");"));
     assert!(r.log.is_empty());
     assert_near!(r.volume, 1000.0 / 6.0, 1e-9);
 }
@@ -686,7 +686,7 @@ fn Parity2026_11__OffWithoutItsKeywordImports() {
 fn Parity2026_11__DxfImportStopsAtAnIllegalGroupCode() {
     let file = TempFile::new("parity_illegal.dxf", "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n0\n20\n10\n0\nLWPOLYLINE\n8\n0\n90\n3\n70\n1\n10\n20\n20\n0\n10\n30\n20\n0\n10\n20\n20\n10\nxyz\nJUNK\n0\nENDSEC\n0\nEOF\n");
     let path = &file.0;
-    let mut r = run(&format!("import(\"{path}\");"));
+    let r = run(&format!("import(\"{path}\");"));
     assert!(logged(&r, &format!("WARNING: Illegal ID 'xyz' in `{path}'")));
     assert_near!(r.area, 100.0, 1e-9);
 }
@@ -698,7 +698,7 @@ fn Parity2026_11__DxfImportStopsAtAnIllegalGroupCode() {
 // form: "a" was assigned on line 1 of "t1c.scad" but was overwritten ...).
 #[test]
 fn Parity2026_12__OverwrittenVariableIsQuoted() {
-    let mut r = run("module m() { x = 1; x = 2; } m();\ny = 1;\ny = 2;\n");
+    let r = run("module m() { x = 1; x = 2; } m();\ny = 1;\ny = 2;\n");
     assert!(logged(&r, "WARNING: \"x\" was assigned on line 1 but was overwritten in file <string>, line 1"));
     assert!(logged(&r, "WARNING: \"y\" was assigned on line 2 but was overwritten in file <string>, line 3"));
 }
@@ -709,7 +709,7 @@ fn Parity2026_12__OverwrittenVariableIsQuoted() {
 #[test]
 fn Parity2026_12__MissingSvgImportIsAnError() {
     let path = temp_path("parity_missing.svg");
-    let mut r = run(&format!("import(\"{path}\");\ncube(1);\n"));
+    let r = run(&format!("import(\"{path}\");\ncube(1);\n"));
     assert!(logged(&r, &format!("ERROR: Can't open file '{path}', import() at line 1")));
     assert_near!(r.volume, 1.0, 1e-9);
 }
@@ -718,7 +718,7 @@ fn Parity2026_12__MissingSvgImportIsAnError() {
 // -- the children() line, not the m() call on line 4.
 #[test]
 fn Parity2026_12__ChildrenIndexWarningPointsAtChildren() {
-    let mut r = run("module m() {\n  children(5);\n}\nm() cube(1);\n");
+    let r = run("module m() {\n  children(5);\n}\nm() cube(1);\n");
     assert!(logged(&r, "WARNING: Children index (5) out of bounds (1 children) in file <string>, line 2"));
 }
 
@@ -732,7 +732,7 @@ fn Parity2026_12__RunawayFunctionRecursionWording() {
 // RC1: WARNING: Negative parent module index (-1) not allowed in file t5.scad, line 1
 #[test]
 fn Parity2026_12__NegativeParentModuleIndex() {
-    let mut r = run("echo(parent_module(-1));\n");
+    let r = run("echo(parent_module(-1));\n");
     assert!(logged(&r, "WARNING: Negative parent module index (-1) not allowed in file <string>, line 1"));
     assert!(!(logged(&r, "greater than")));
 }
@@ -760,7 +760,7 @@ fn Parity2026_12__ZeroStepRangeCountsAsAscending() {
 //   ECHO: a = undef
 #[test]
 fn Parity2026_12__ObjectRejectsAnUndefUnnamedArgument() {
-    let mut r = run("echo(a=object(undef, a=1));");
+    let r = run("echo(a=object(undef, a=1));");
     assert!(logged(&r, "WARNING: object(Argument 0 <undefined>) An unnamed argument must be either <object> or <list>, it is <undefined>."));
     assert!(logged(&r, "ECHO: a = undef"));
 }
@@ -787,7 +787,7 @@ fn Parity2026_12__ObjectRejectsAnUndefUnnamedArgument() {
 //   ECHO: f = undef
 #[test]
 fn Parity2026_12__VectorComparisonWarnsOnAnUnorderedElement() {
-    let mut r = run("echo(a=[1,\"a\"] < [1,2]);\necho(b=[1,\"a\"] <= [1,2]);\necho(c=[[1,\"a\"]] < [[1,2]]);\necho(d=[1,\"a\"] < [2,2]);\necho(e=[undef] >= [undef]);\necho(f=object() <= object());\n");
+    let r = run("echo(a=[1,\"a\"] < [1,2]);\necho(b=[1,\"a\"] <= [1,2]);\necho(c=[[1,\"a\"]] < [[1,2]]);\necho(d=[1,\"a\"] < [2,2]);\necho(e=[undef] >= [undef]);\necho(f=object() <= object());\n");
     assert_eq!(r.log.len(), 11);
     assert!(logged(&r, "WARNING: undefined operation (string < number)\n\tin vector comparison at index 1 in file"));
     assert!(logged(&r, "WARNING: undefined operation (number < string)\n\tin vector comparison at index 1 in file"));
@@ -809,7 +809,7 @@ fn Parity2026_12__VectorComparisonWarnsOnAnUnorderedElement() {
 //   ECHO: c = "13"
 #[test]
 fn Parity2026_12__BuiltinFunctionCountsADollarArgument() {
-    let mut r = run("echo(a=max([3,4], $fn=3));\necho(b=len([1,2], $fn=3));\necho(c=str(1, $fn=3));\n");
+    let r = run("echo(a=max([3,4], $fn=3));\necho(b=len([1,2], $fn=3));\necho(c=str(1, $fn=3));\n");
     assert!(logged(
         &r,
         "WARNING: max() parameter could not be converted: argument 0: expected number, found vector ([3, 4])"
@@ -826,7 +826,7 @@ fn Parity2026_12__BuiltinFunctionCountsADollarArgument() {
 //   ECHO: a = undef
 #[test]
 fn Parity2026_12__IsUndefWithTheWrongCountEvaluatesNoArgument() {
-    let mut r = run("echo(a=is_undef(nope, 2));");
+    let r = run("echo(a=is_undef(nope, 2));");
     assert_eq!(r.log.len(), 2);
     assert!(logged(&r, "WARNING: is_undef() number of parameters does not match: expected 1, found 2"));
     assert!(logged(&r, "ECHO: a = undef"));

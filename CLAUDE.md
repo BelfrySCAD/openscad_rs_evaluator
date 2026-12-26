@@ -40,3 +40,14 @@ A Rust port of `openscad_cpp_evaluator` 1.75.0 (commit `709755b`) and `openscad_
   found by its first node and its length only. The C++ version does the same
   (`lookupOrCompileChildrenListChunk`). Fix both together.
 - A function captured by `let` in a module can miss itself in its own body, as in C++.
+
+## Known differences from C++
+
+- `clipper2-rust` stays at 1.3.0. 2.x finds crossings in another way and leaves spikes in 2D unions.
+- C++ on arm64 fuses multiply-adds and Rust does not, so last digits differ. To compare, build the
+  C++ with `-ffp-contract=off`.
+- `manifold-rust` ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other
+  triangles.
+- `text()`: a few fonts kern or hint a little differently (`harfrust`, `skrifa`).
+- `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
+- `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap` has no Rust test: there is no such pool.
