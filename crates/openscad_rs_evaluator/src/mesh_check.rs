@@ -20,13 +20,15 @@ pub struct MeshDiagnosis {
     pub duplicate_faces: usize,
     /// Vertices at the place of an earlier one.
     pub unwelded_vertices: usize,
+    /// Faces naming a vertex the mesh does not have. Nothing else counts them.
+    pub missing_vertex_faces: usize,
 }
 impl MeshDiagnosis {
     pub fn watertight(&self) -> bool {
         self.boundary_edges == 0
     }
     pub fn manifold(&self) -> bool {
-        self.boundary_edges == 0 && self.non_manifold_edges == 0 && self.pinched_vertices == 0
+        self.boundary_edges + self.non_manifold_edges + self.pinched_vertices + self.missing_vertex_faces == 0
     }
     pub fn orientable(&self) -> bool {
         self.inconsistent_edges == 0
@@ -43,6 +45,7 @@ impl MeshDiagnosis {
             (self.degenerate_faces, "degenerate face", "degenerate faces"),
             (self.duplicate_faces, "duplicate face", "duplicate faces"),
             (self.unwelded_vertices, "unwelded vertex", "unwelded vertices"),
+            (self.missing_vertex_faces, "face naming a missing vertex", "faces naming a missing vertex"),
         ])
     }
 }
@@ -121,14 +124,20 @@ fn repeats_a_vertex(t: &Tri) -> bool {
     t[0] == t[1] || t[1] == t[2] || t[0] == t[2]
 }
 fn tris_of<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>) -> Vec<Tri> {
-    m.tri_verts.chunks_exact(3).map(|t| [0, 1, 2].map(|i| t[i].to_u64() as u32)).collect()
+    // No mesh has as many vertices as `u32::MAX`, so a number past it still names none.
+    let index = |v: I| v.to_u64().min(u32::MAX.into()) as u32;
+    m.tri_verts.chunks_exact(3).map(|t| [0, 1, 2].map(|i| index(t[i]))).collect()
 }
-/// A stride of 0 means 3.
+/// Values per vertex: a position at least, whatever the mesh says.
 fn stride_of<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>) -> usize {
-    match m.num_prop.to_u64() as usize {
-        0 => 3,
-        n => n,
-    }
+    (m.num_prop.to_u64() as usize).max(3)
+}
+fn vert_count<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>) -> usize {
+    m.vert_properties.len() / stride_of(m)
+}
+/// A face naming a vertex past the last. It has no position, so it can take part in nothing.
+fn misses_a_vertex(t: &Tri, vert_count: usize) -> bool {
+    t.iter().any(|v| *v as usize >= vert_count)
 }
 fn pos<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>, v: u32) -> [f64; 3] {
     let at = v as usize * stride_of(m);
@@ -166,34 +175,36 @@ fn count_pinched(tris: &[Tri], vert_count: usize) -> usize {
     // The far edge of each face at each vertex, one vertex's edges after another's.
     let mut start = vec![0; vert_count + 1];
     let corners = || tris.iter().flat_map(|t| [(t[0], t[1], t[2]), (t[1], t[0], t[2]), (t[2], t[0], t[1])]);
-    let known = || corners().filter(|c| (c.0 as usize) < vert_count);
-    known().for_each(|c| start[c.0 as usize + 1] += 1);
+    corners().for_each(|c| start[c.0 as usize + 1] += 1);
     for v in 0..vert_count {
         start[v + 1] += start[v];
     }
     let mut far = vec![(0, 0); start[vert_count]];
     let mut fill = start.clone();
-    for (v, a, b) in known() {
+    for (v, a, b) in corners() {
         far[fill[v as usize]] = (a, b);
         fill[v as usize] += 1;
     }
 
-    let (mut nodes, mut parent) = (vec![], vec![]);
+    // Which neighbour of `v` each vertex is, and the `v` that was said for. No scan of the neighbours:
+    // the tip of a finely divided cone has as many as the cone has faces.
+    let (mut index, mut said_for) = (vec![0; vert_count], vec![usize::MAX; vert_count]);
+    let mut parent = vec![];
     let mut pinched = 0;
     for v in 0..vert_count {
         let link = &far[start[v]..start[v + 1]];
         if link.len() < 2 {
             continue;
         }
-        nodes.clear();
         parent.clear();
         for &(a, b) in link {
-            let [a, b] = [a, b].map(|w| {
-                nodes.iter().position(|n| *n == w).unwrap_or_else(|| {
-                    nodes.push(w);
+            let [a, b] = [a as usize, b as usize].map(|w| {
+                if said_for[w] != v {
+                    said_for[w] = v;
+                    index[w] = parent.len();
                     parent.push(parent.len());
-                    nodes.len() - 1
-                })
+                }
+                index[w]
             });
             let (a, b) = (root(&mut parent, a), root(&mut parent, b));
             parent[a] = b;
@@ -203,10 +214,37 @@ fn count_pinched(tris: &[Tri], vert_count: usize) -> usize {
     pinched
 }
 
+/// The mesh with each vertex once. Where the values beyond a position differ across an edge, as normals do at a
+/// corner, Manifold writes a copy of the vertex for each and says in `merge_from_vert` what it is a copy of.
+fn join_copies<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>) -> MeshGLP<P, I> {
+    let n = vert_count(m);
+    let mut copy_of: Vec<usize> = (0..n).collect();
+    for (from, to) in m.merge_from_vert.iter().zip(&m.merge_to_vert) {
+        if let Some(c) = copy_of.get_mut(from.to_u64() as usize) {
+            *c = to.to_u64() as usize;
+        }
+    }
+    let mut out = MeshGLP { num_prop: I::from_usize(3), ..Default::default() };
+    let mut index = vec![n; n]; // `n`: no such vertex
+    for v in (0..n).filter(|v| copy_of[*v] == *v) {
+        index[v] = vert_count(&out);
+        out.vert_properties.extend(&m.vert_properties[v * stride_of(m)..][..3]);
+    }
+    let joined = |v: &I| copy_of.get(v.to_u64() as usize).and_then(|to| index.get(*to)).copied().unwrap_or(n);
+    out.tri_verts = m.tri_verts.iter().map(|v| I::from_usize(joined(v))).collect();
+    out
+}
+
 pub fn check_mesh<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> MeshDiagnosis {
+    if !mesh.merge_from_vert.is_empty() {
+        return check_mesh(&join_copies(mesh));
+    }
     let mut d = MeshDiagnosis::default();
     let mut tris = tris_of(mesh);
-    let vert_count = mesh.vert_properties.len() / stride_of(mesh);
+    let vert_count = vert_count(mesh);
+    let all = tris.len();
+    tris.retain(|t| !misses_a_vertex(t, vert_count));
+    d.missing_vertex_faces = all - tris.len();
     d.degenerate_faces = tris.iter().filter(|t| repeats_a_vertex(t) || has_no_area(mesh, t)).count();
     // A face without area still closes its edges. One that names a vertex twice cannot.
     tris.retain(|t| !repeats_a_vertex(t));
@@ -335,11 +373,12 @@ pub fn repair_mesh<P: MeshPrecision, I: MeshIndex>(
     tolerance: f64,
 ) -> (MeshGLP<P, I>, MeshRepairReport) {
     let mut report = MeshRepairReport::default();
-    let stride = stride_of(mesh);
-    let rep = weld_points(&mesh.vert_properties, mesh.vert_properties.len() / stride, stride, tolerance);
+    let vert_count = vert_count(mesh);
+    let rep = weld_points(&mesh.vert_properties, vert_count, stride_of(mesh), tolerance);
     report.welded_vertices = rep.iter().enumerate().filter(|(v, r)| v != *r).count();
 
-    let welded: Vec<Tri> = tris_of(mesh).iter().map(|t| t.map(|v| rep[v as usize] as u32)).collect();
+    let weld = |t: &Tri| if misses_a_vertex(t, vert_count) { [0; 3] } else { t.map(|v| rep[v as usize] as u32) };
+    let welded: Vec<Tri> = tris_of(mesh).iter().map(weld).collect();
     let mut by_shape: Vec<(Tri, usize)> =
         welded.iter().enumerate().filter(|(_, t)| !repeats_a_vertex(t)).map(|(i, t)| (sorted(*t), i)).collect();
     report.dropped_degenerate = welded.len() - by_shape.len();
@@ -398,13 +437,14 @@ fn kind_of_sliver<P: MeshPrecision, I: MeshIndex>(m: &MeshGLP<P, I>, f: &Tri) ->
 pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (MeshGLP<P, I>, SliverStripReport) {
     let mut report = SliverStripReport::default();
     let mut tris = tris_of(mesh);
+    let vert_count = vert_count(mesh);
     // One taken out can lay bare another.
     for _ in 0..12 {
         let mut is_sliver = vec![false; tris.len()];
         let mut slivers = vec![];
         let mut owners: HashMap<u64, Vec<usize>> = HashMap::new();
         for (i, f) in tris.iter().enumerate() {
-            if repeats_a_vertex(f) || !has_no_area(mesh, f) {
+            if misses_a_vertex(f, vert_count) || repeats_a_vertex(f) || !has_no_area(mesh, f) {
                 continue;
             }
             is_sliver[i] = true;
@@ -431,7 +471,7 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
         let mut dead = vec![false; tris.len()];
         let mut added: Vec<Tri> = vec![];
         // Corners of needles that became one: any number of them can be at one place.
-        let mut one: Vec<usize> = (0..mesh.vert_properties.len() / stride_of(mesh)).collect();
+        let mut one: Vec<usize> = (0..vert_count).collect();
         for (i, kind) in slivers {
             if dead[i] {
                 continue;
@@ -467,7 +507,9 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
         }
 
         let alive = tris.iter().zip(&dead).filter(|(_, dead)| !**dead).map(|(t, _)| t);
-        let next: Vec<Tri> = alive.chain(&added).map(|f| f.map(|v| root(&mut one, v as usize) as u32)).collect();
+        // A vertex the mesh does not have stays as it is.
+        let mut one_of = |v: u32| if (v as usize) < vert_count { root(&mut one, v as usize) as u32 } else { v };
+        let next: Vec<Tri> = alive.chain(&added).map(|f| f.map(&mut one_of)).collect();
         if next.len() == tris.len() && added.is_empty() {
             break;
         }
