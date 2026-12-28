@@ -1378,10 +1378,13 @@ fn ExportModelRouting__FormatOptionExtensionsAndEmptyModels() {
 // 2D first: a 2D file, the 3D object dropped and said so.
 #[test]
 fn ExportModelRouting__A3dObjectAfterA2dOneIsDroppedFromA2dFile() {
-    let svg = temp_path("mixed.svg");
-    let w = export_model(&svg, &bodies_of("square(2); cube(1);"), &ExportOptions::default()).unwrap();
-    std::fs::remove_file(&svg).unwrap();
-    assert_eq!(w, ["Mixing 2D and 3D objects is not supported", "Ignoring 3D child object for 2D operation"]);
+    for ext in ["svg", "dxf", "pdf"] {
+        let path = temp_path(&format!("mixed.{ext}"));
+        let w = export_model(&path, &bodies_of("square(2); cube(1);"), &ExportOptions::default()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let expected = ["Mixing 2D and 3D objects is not supported", "Ignoring 3D child object for 2D operation"];
+        assert_eq!(w, expected, "{ext}");
+    }
 }
 
 // Later bodies claim overlapping volume from earlier ones of another colour.
