@@ -6,6 +6,7 @@ use openscad_rs_evaluator::debug_hooks::*;
 use openscad_rs_evaluator::host::{self, Data, Geometry, HostError, Key, RunOptions, StopHandle};
 use openscad_rs_parser::serialization::ast_list_to_json;
 use serde_json::{json, Value as Json};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `d` as JSON, with a tag where JSON has no such kind.
 fn to_json(d: &Data) -> Json {
@@ -35,8 +36,11 @@ fn dict(items: Vec<(&'static str, Data)>) -> Data {
 fn nums(v: &[f64]) -> Data {
     Data::List(v.iter().map(|n| Data::Num(*n)).collect())
 }
+/// A new name each time: the parser keeps a file by path, size and time, and on Windows two
+/// scripts written in turn can have the same time.
 fn script(code: &str) -> String {
-    let path = temp_path("script.scad");
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = temp_path(&format!("script{}.scad", NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&path, code).unwrap();
     path
 }
