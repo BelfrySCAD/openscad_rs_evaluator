@@ -13,7 +13,7 @@ use clipper2_rust::{union_subjects_64, FillRule, Point64};
 use manifold_rust::linalg::{cross2, dot2, length_2};
 use manifold_rust::polygon::triangulate_idx;
 use manifold_rust::types::PolyVert;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
 
 /// Contours whose coordinates are whole numbers: the diagram needs a grid.
@@ -430,8 +430,14 @@ pub(super) fn positive(angle: f64) -> f64 {
 
 // --- the outline ---
 
-/// Drops the corners where a contour runs straight on or doubles back.
-fn drop_straight_corners(c: &mut Vec<Vec2>) {
+/// The corners the outline comes to more than once: where it touches itself.
+fn touching_corners(contours: &Contours) -> HashSet<Place> {
+    let mut seen = HashSet::new();
+    contours.iter().flatten().map(|p| place(*p)).filter(|p| !seen.insert(*p)).collect()
+}
+/// Drops the corners where a contour runs straight on or doubles back. Those in `keep` stay where it
+/// runs straight on.
+fn drop_straight_corners(c: &mut Vec<Vec2>, keep: &HashSet<Place>) {
     let steps = |p: Vec2, q: Vec2| (q.x as i64 - p.x as i64, q.y as i64 - p.y as i64);
     let mut changed = true;
     while changed && c.len() >= 3 {
@@ -440,7 +446,8 @@ fn drop_straight_corners(c: &mut Vec<Vec2>) {
         while i < c.len() && c.len() >= 3 {
             let (prev, next) = (c[(i + c.len() - 1) % c.len()], c[(i + 1) % c.len()]);
             let ((ax, ay), (bx, by)) = (steps(prev, c[i]), steps(prev, next));
-            if ax * by == ay * bx {
+            let kept = keep.contains(&place(c[i])) && dot2(c[i] - prev, next - c[i]) > 0.0;
+            if ax * by == ay * bx && !kept {
                 c.remove(i);
                 changed = true;
             }
@@ -491,12 +498,68 @@ fn grid_contours(section: &Section, bits: i32) -> (Contours, f64) {
         while c.len() > 1 && c.first() == c.last() {
             c.pop();
         }
-        drop_straight_corners(&mut c);
+        drop_straight_corners(&mut c, &HashSet::new());
         if c.len() >= 3 {
             contours.push(c);
         }
     }
     (contours, to_grid)
+}
+
+/// The contours joined up afresh where they touch at a corner: each passes along the two sides of one
+/// wedge of the inside. So a hole that touches the outline is part of it, and what only touches at a
+/// point parts there. Otherwise a hole's corner on the outline is a collision before the front moves.
+fn part_at_touching_corners(contours: Contours) -> Contours {
+    let touching = touching_corners(&contours);
+    if touching.is_empty() {
+        return contours;
+    }
+    struct Spoke {
+        angle: f64,
+        leaves: bool,
+        corner: usize,
+    }
+    let mut next = vec![];
+    let mut spokes: HashMap<Place, Vec<Spoke>> = HashMap::new();
+    for c in &contours {
+        let (first, m) = (next.len(), c.len());
+        for (i, &p) in c.iter().enumerate() {
+            next.push(first + (i + 1) % m);
+            if touching.contains(&place(p)) {
+                let (out, back) = (c[(i + 1) % m] - p, c[(i + m - 1) % m] - p);
+                let at = spokes.entry(place(p)).or_default();
+                at.push(Spoke { angle: out.y.atan2(out.x), leaves: true, corner: first + i });
+                at.push(Spoke { angle: back.y.atan2(back.x), leaves: false, corner: first + i });
+            }
+        }
+    }
+    let was = next.clone();
+    for at in spokes.values_mut() {
+        // Counter-clockwise, a wedge of the inside is from an edge that leaves to the next, which arrives.
+        at.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+        let pairs = || at.iter().zip(at.iter().cycle().skip(1));
+        if pairs().any(|(a, b)| a.leaves == b.leaves) {
+            continue; // edges along each other
+        }
+        for (a, b) in pairs().filter(|(a, _)| a.leaves) {
+            next[b.corner] = was[a.corner];
+        }
+    }
+    let corners: Vec<Vec2> = contours.into_iter().flatten().collect();
+    let mut used = vec![false; corners.len()];
+    let mut parted = vec![];
+    for first in 0..corners.len() {
+        let mut c = vec![];
+        let mut i = first;
+        while !std::mem::replace(&mut used[i], true) {
+            c.push(corners[i]);
+            i = next[i];
+        }
+        if !c.is_empty() {
+            parted.push(c);
+        }
+    }
+    parted
 }
 
 /// Joins what touches: a union can leave parts of the outline a hairline apart. A corner close to
@@ -548,15 +611,16 @@ fn weld_contours(mut contours: Contours) -> Contours {
         }
         paths.push(path);
     }
-    let mut welded = vec![];
-    for path in union_subjects_64(&paths, FillRule::Positive) {
-        let mut c: Vec<Vec2> = path.iter().map(|p| Vec2::new(p.x as f64, p.y as f64)).collect();
-        drop_straight_corners(&mut c);
-        drop_spikes(&mut c);
-        welded.push(c);
+    let united = union_subjects_64(&paths, FillRule::Positive);
+    let mut welded: Contours =
+        united.iter().map(|path| path.iter().map(|p| Vec2::new(p.x as f64, p.y as f64)).collect()).collect();
+    let touching = touching_corners(&welded);
+    for c in &mut welded {
+        drop_straight_corners(c, &touching);
+        drop_spikes(c);
     }
     welded.retain(|c| c.len() >= 3);
-    welded
+    part_at_touching_corners(welded)
 }
 fn by_x(a: &Vec2, b: &Vec2) -> std::cmp::Ordering {
     a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
@@ -584,7 +648,11 @@ fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
     for bits in (25..=29).rev() {
         let (mut contours, to_grid) = grid_contours(section, bits);
         // Edges that cross or overlap are too much for the diagram.
-        let welded = weld_contours(contours.clone());
+        let mut welded = weld_contours(contours.clone());
+        // Nor may an edge run through the end of another: a corner where the outline touches itself
+        // stays on both sides.
+        let touching = touching_corners(&welded);
+        welded.iter_mut().for_each(|c| drop_straight_corners(c, &touching));
         if canonical(&welded) != canonical(&contours) {
             contours = welded;
         }
@@ -600,7 +668,8 @@ fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
 }
 fn straight_roof(section: &Section) -> Result<Solid, String> {
     let (contours, to_grid) = grid_contours(section, 29);
-    let contours = weld_contours(contours);
+    let mut contours = weld_contours(contours);
+    contours.iter_mut().for_each(|c| drop_straight_corners(c, &HashSet::new()));
     if contours.is_empty() {
         return Ok(Solid::default());
     }
