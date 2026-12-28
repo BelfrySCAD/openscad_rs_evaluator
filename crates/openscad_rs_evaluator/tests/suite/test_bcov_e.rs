@@ -504,6 +504,31 @@ fn BcovExport2d__AnEmptyShapeAddsNothingToThePdf() {
 }
 
 #[test]
+fn BcovExport2d__AHullWithNoAreaIsWrittenAsWhatIsLeftOfIt() {
+    // The library's hull of fewer than three points is one contour with no points,
+    // and of points in a line one with the line's two ends.
+    let hull = |points: &[(f64, f64)]| {
+        let points: Vec<Vec2> = points.iter().map(|p| Vec2::new(p.0, p.1)).collect();
+        flat(CrossSection::hull_points(&points).into())
+    };
+    let none = hull(&[(0.0, 0.0), (1.0, 1.0)]);
+    let line = hull(&[(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]);
+    assert_eq!(none.flat().polygons()[0].len(), 0);
+    assert_eq!(line.flat().polygons()[0].len(), 2);
+    let sq = flat(square(10.0, 10.0));
+    let opts = ExportOptions { pdf: plain_pdf(), ..Default::default() };
+    let both = [sq.clone(), none];
+    let alone = [sq.clone()];
+    assert_eq!(count(&exported(".svg", &both), "M "), 1);
+    assert!(exported_with(".pdf", &both, &opts).0 == exported_with(".pdf", &alone, &opts).0);
+    assert_eq!(exported(".dxf", &both), exported(".dxf", &alone));
+    let dxf = exported(".dxf", &[sq, line]);
+    assert!(dxf.contains("LWPOLYLINE\n"));
+    let entity = "  0\nLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n 10\n1\n 20\n2\n 11\n5\n 21\n6\n";
+    assert!(dxf.contains(entity), "{dxf}");
+}
+
+#[test]
 fn BcovExport2d__ADxfCoordinateReadsBackAsTheSameNumber() {
     // 0.1 + 0.2 needs all 17 digits.
     let dxf = exported(".dxf", &[flat(square(0.1 + 0.2, 1.5))]);
