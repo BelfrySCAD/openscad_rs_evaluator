@@ -8,7 +8,6 @@ use crate::import_json::load_json;
 use crate::import_mesh::{load_obj, load_off, load_stl, load_three_mf, place_key, LoadedMesh};
 use crate::import_scene::{load_amf, load_vrml, load_x3d};
 use crate::import_svg::{load_svg, SvgFilter, SvgOptions};
-use crate::import_text::read_bytes;
 use crate::mesh_check::{check_mesh, repair_mesh, DEFAULT_WELD_TOLERANCE};
 use crate::segments::Discretizer;
 use clipper2_rust::FillRule;
@@ -223,11 +222,8 @@ fn read_file(
     match kind {
         FileKind::Svg => {
             let bad = || format!("Error parsing file '{path}', {at_line}");
+            // XML that is no drawing at all imports nothing, silently, as in OpenSCAD.
             let contours = svg_contours(ev, args, layer, path, dxf.disc, pos).map_err(|_| bad())?;
-            // Something else by the name of .svg can be well-formed too.
-            if contours.is_empty() && !read_bytes(path)?.windows(4).any(|w| w == b"<svg") {
-                return Err(bad());
-            }
             Ok(CsgParams::from([("kind", "region".into()), ("contours", contours_to_value(&contours))]))
         }
         FileKind::Dxf => {

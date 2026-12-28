@@ -3,6 +3,7 @@
 use crate::common::*;
 use crate::test_import_export::{failure_of, import_file, load_text};
 use openscad_rs_evaluator::import_svg::{load_svg, SvgOptions};
+use openscad_rs_evaluator::segments::Discretizer;
 use std::f64::consts::PI;
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -154,6 +155,48 @@ fn DxfImport__OverlapsAreFilledEvenOdd() {
     assert_near!(drawn(&dxf_file(&(square(0.0) + &square(5.0))), "").area(), 150.0, 1e-9);
 }
 
+// Where three or more segments meet, which of them join depends on the order
+// of the file, the direction of the first one and where the points lie. The
+// areas are OpenSCAD 2026.11-RC1's for the same files.
+#[test]
+fn DxfImport__SegmentsMeetingAtAPointJoinAsInOpenSCAD() {
+    // The points A, B, C, ...
+    let square: &[[f64; 2]] = &[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [3.0, 1.0]];
+    let quad: &[[f64; 2]] = &[[-30.0, -3.0], [28.0, 5.0], [3.0, 27.0], [-7.0, -25.0], [12.0, -20.0], [20.0, -12.0]];
+    let two_leftmost: &[[f64; 2]] = &[[-30.0, 20.0], [-30.0, -3.0], [3.0, 27.0], [18.0, -25.0]];
+    let turn: &[[f64; 2]] = &[[-13.0, 1.0], [1.0, -16.0], [-30.0, -12.0], [15.0, 0.0], [16.0, 3.0], [-8.0, -21.0]];
+    for (points, lines, area) in [
+        (square, "AB BC CD DA AE EC", 16.0),
+        (square, "AE EC AB BC CD DA", 4.0),
+        // A triangle and a detour, A-D-B: with or without the detour.
+        (quad, "AB AC BC AD BD", 1468.0),
+        (quad, "CA AB BC AD BD", 738.0),
+        // The same line twice.
+        (quad, "AB AB AC BC", 0.0),
+        (quad, "BA AB AC BC", 738.0),
+        // Two points equally far left.
+        (two_leftmost, "AC BA BD DA BC", 552.0),
+        (two_leftmost, "AB AC BC AD BD", 379.5),
+        // A loose line elsewhere changes how the rest is read.
+        (turn, "AB BC FB AF FC", 142.66),
+        (turn, "AB BC FB AF FC DE", 95.5),
+        // Taking one path leaves new loose ends.
+        (quad, "AB CD AC BE EF BF ED CF AF", 928.08),
+        // A LINE of no length still counts as two ends at its point.
+        (quad, "AB BC CA AD", 738.0),
+        (quad, "AB BC CA AD DD", 1468.0),
+    ] {
+        let at = |c: u8| points[usize::from(c - b'A')];
+        let one = |l: &str| {
+            let (a, b) = (at(l.as_bytes()[0]), at(l.as_bytes()[1]));
+            line(a[0], a[1], b[0], b[1])
+        };
+        let entities: String = lines.split(' ').map(one).collect();
+        let found = drawn(&dxf_file(&entities), "").area();
+        assert!((found - area).abs() < 0.2, "{lines}: {found}, not {area}");
+    }
+}
+
 #[test]
 fn DxfImport__PointsSnapToAGridOf1024ths() {
     // 10.1 lands on 10342/1024, and the gap to 10 stays open.
@@ -248,6 +291,30 @@ fn DxfImport__DecimalCommasWarnAsOpenSCADDoes() {
     assert_eq!(r.messages(), expected);
 }
 
+/// OpenSCAD 2026.11-RC1 takes a number a double cannot hold for no number at all, too small ones
+/// included. Group 70 holds an int, and only that.
+#[test]
+fn DxfImport__NumbersOutOfRangeAreIllegal() {
+    let p = temp_path("range.dxf");
+    let square = line(0.0, 0.0, 5.0, 0.0) + &line(5.0, 0.0, 5.0, 5.0) + &line(5.0, 5.0, 0.0, 5.0) + &line(0.0, 5.0, 0.0, 0.0);
+    for v in ["1e999", "-1e999", "1e-400"] {
+        let open = format!("0\nLINE\n8\n0\n10\n20\n20\n0\n11\n30\n21\n{v}\n");
+        let e = import_file("range.dxf", dxf_file(&format!("{square}{open}")), "");
+        assert_near!(section_of(&e).area(), 25.0, 1e-9);
+        let expected = [
+            format!("WARNING: Illegal value '{v}'in `{p}'"),
+            format!("WARNING: Not enough input values for ENDSEC. in '{p}'"),
+            format!("WARNING: Not enough input values for EOF. in '{p}'"),
+        ];
+        assert_eq!(e.messages(), expected);
+    }
+    for v in ["1e999", "4294967297", "1.0"] {
+        let open = format!("0\nLWPOLYLINE\n8\n0\n70\n{v}\n");
+        let log = import_file("range.dxf", dxf_file(&format!("{square}{open}")), "").messages();
+        assert_eq!(log.first(), Some(&format!("WARNING: Illegal value '{v}'in `{p}'")));
+    }
+}
+
 #[test]
 fn DxfImport__UnsupportedEntitiesAreCountedAfterTheFile() {
     let entities = "0\nSPLINE\n8\n0\n0\nSPLINE\n8\n0\n0\nDIMENSION\n8\n0\n";
@@ -298,6 +365,161 @@ fn SvgImport__UnclosedOrMismatchedTagsAreAParseError() {
         let err = failure_of("malformed.svg", text);
         let path = temp_path("malformed.svg");
         assert!(err.contains(&format!("ERROR: Error parsing file '{path}', import() at line 1")));
+    }
+}
+
+/// Well-formed XML that holds no drawing is an empty one, silently (RC1).
+#[test]
+fn SvgImport__WellFormedXmlThatIsNotSvgImportsNothing() {
+    for xml in [
+        "<foo/>",
+        "<foo>text</foo>",
+        "<html><body>hi</body></html>",
+        r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:rect width="5" height="2"/></s:svg>"#,
+    ] {
+        let path = temp_path("foo.svg");
+        std::fs::write(&path, xml).unwrap();
+        let e = eval_src(&format!("import(\"{path}\"); square(1);"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(e.messages().is_empty(), "{xml}: {:?}", e.messages());
+        let area: f64 = e.bodies.iter().filter_map(|b| b.section.as_ref()).map(|s| s.area()).sum();
+        assert_near!(area, 1.0, 1e-9);
+    }
+}
+
+/// What an SVG file holding a rect of 5 by 2 comes to: "drawn", "nothing" (or a rect of another
+/// size) or "refused".
+fn svg_outcome(text: &str) -> &'static str {
+    let path = &temp_path("outcome.svg");
+    std::fs::write(path, text).unwrap();
+    let read = load_svg(path, &SvgOptions::default());
+    std::fs::remove_file(path).unwrap();
+    let Ok(read) = read else { return "refused" };
+    let points = || read.contours.iter().flatten();
+    let (width, height) = (points().map(|p| p.x).fold(0.0, f64::max), points().map(|p| -p.y).fold(0.0, f64::max));
+    if (width - 5.0).abs() < 1e-6 && (height - 2.0).abs() < 1e-6 { "drawn" } else { "nothing" }
+}
+
+#[test]
+fn SvgImport__ACharacterReferenceMayHaveLeadingZeros() {
+    let width = |w: &str| svg_outcome(&format!("<svg><rect width=\"{w}\" height=\"2\"/></svg>"));
+    assert_eq!(width("&#0000000053;"), "drawn");
+    assert_eq!(width("&#x000000000035;"), "drawn");
+    // Too large, also where 32 or 64 bits would wrap round to 53; and 0.
+    assert_eq!(width("&#4294967349;"), "refused");
+    assert_eq!(width("&#18446744073709551669;"), "refused");
+    assert_eq!(width("5&#00000000000;"), "refused");
+}
+
+const SVG_RECT: &str = "<rect width=\"5\" height=\"2\"/>";
+fn svg_drawing() -> String {
+    format!("<svg>{SVG_RECT}</svg>")
+}
+
+// Every outcome here and in the next test is OpenSCAD 2026.11-RC1's.
+#[test]
+fn SvgImport__EntitiesExpandAsXmlHasThem() {
+    let drawing = &svg_drawing()[..];
+    let attr = "<svg><rect width=\"&w;\" height=\"2\"/></svg>";
+    let text = &format!("<svg>&w;{SVG_RECT}</svg>")[..];
+    let across = &format!("<svg><g>&w;</g>{SVG_RECT}</svg>")[..];
+    for (subset, root, outcome) in [
+        // Character references are decoded where the entity is declared,
+        // references to other entities where it is used.
+        (r#"<!ENTITY w "&#53;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&#x35;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&#38;#53;">"#, attr, "drawn"),
+        (r#"<!ENTITY a "5"><!ENTITY w "&a;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&a;"><!ENTITY a "&b;"><!ENTITY b '5'>"#, attr, "drawn"),
+        (r#"<!ENTITY w "5"><!ENTITY w "9">"#, attr, "drawn"),
+        (r#"<!ENTITY % p "<!ENTITY w '5'>">%p;"#, attr, "drawn"),
+        (r#"<!-- <!ENTITY w "5"> -->"#, attr, "refused"),
+        // Recursive and undeclared ones matter once used, a value that is
+        // no EntityValue at once.
+        (r#"<!ENTITY w "&w;">"#, drawing, "drawn"),
+        (r#"<!ENTITY w "&w;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&w;">"#, text, "refused"),
+        (r#"<!ENTITY w "&a;"><!ENTITY a "&w;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&zz;">"#, drawing, "drawn"),
+        (r#"<!ENTITY w "&zz;">"#, attr, "refused"),
+        (r#"<!ENTITY w "a & b">"#, drawing, "refused"),
+        (r#"<!ENTITY w "&#0;">"#, drawing, "refused"),
+        (r#"<!ENTITY w "5%">"#, drawing, "refused"),
+        // A '<' may not enter an attribute, and text must be balanced.
+        (r#"<!ENTITY w "5&#60;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&lt;">"#, r#"<svg><rect id="&w;" width="5" height="2"/></svg>"#, "drawn"),
+        (r#"<!ENTITY w "hi">"#, text, "drawn"),
+        (r#"<!ENTITY w "<g><!-- c --></g>">"#, text, "drawn"),
+        (r#"<!ENTITY w "<g>">"#, text, "refused"),
+        (r#"<!ENTITY w "</g><g>">"#, across, "refused"),
+        (r#"<!ENTITY w "a &#38; b">"#, text, "refused"),
+        // An external entity is not read, so only text may name it.
+        (r#"<!ENTITY w SYSTEM "x.txt">"#, text, "drawn"),
+        (r#"<!ENTITY w SYSTEM "x.txt">"#, attr, "refused"),
+        // The subset's quotes and comments hide its brackets.
+        (r#"<!ENTITY e "]"><!-- ] > --><!ATTLIST svg a CDATA "x>]">"#, drawing, "drawn"),
+        ("junk", drawing, "refused"),
+        // Another DTD, or a parameter entity, might have declared it.
+        ("%zz;", drawing, "refused"),
+        (r#"<!ENTITY % p " ">%p;"#, text, "drawn"),
+        (r#"<!ENTITY % p " ">"#, text, "refused"),
+    ] {
+        assert_eq!(svg_outcome(&format!("<!DOCTYPE svg [{subset}]>{root}")), outcome, "{subset} {root}");
+    }
+    assert_eq!(svg_outcome(&format!("<!DOCTYPE svg SYSTEM \"x.dtd\">{text}")), "drawn");
+}
+
+#[test]
+fn SvgImport__MarkupAroundTheDrawingMustBeWellFormed() {
+    let drawing = &svg_drawing()[..];
+    let everywhere = |markup: &str, outcome: &str| {
+        for text in
+            [format!("{drawing}{markup}"), format!("{markup}{drawing}"), format!("<svg>{markup}{SVG_RECT}</svg>")]
+        {
+            assert_eq!(svg_outcome(&text), outcome, "{text}");
+        }
+    };
+    for good in ["<!-- junk -->", "<!---->", "<?pi x?>", "<?a?><!--b--> \n"] {
+        everywhere(good, "drawn");
+    }
+    for bad in ["<!-- a -- b -->", "<!-- a --->", "<!-->", "<? x?>", "<??>", "<!x>", "<![cdata[x]]>"] {
+        everywhere(bad, "refused");
+    }
+    for bad in [
+        "<!-- junk",
+        "<?pi",
+        "<!DOCTYPE svg",
+        "<!DOCTYPE svg>",
+        "<![CDATA[x]]>",
+        "<!",
+        "<?",
+        "<?xml version=\"1.0\"?>",
+    ] {
+        assert_eq!(svg_outcome(&format!("{drawing}{bad}")), "refused", "{bad}");
+    }
+    // The XML declaration opens the file or is an error; so is a second DOCTYPE.
+    for (text, outcome) in [
+        (format!("<?xml version=\"1.0\"?><!DOCTYPE svg SYSTEM \"a>b\">{drawing}"), "drawn"),
+        (format!(" <?xml version=\"1.0\"?>{drawing}"), "refused"),
+        (format!("<!DOCTYPE svg><!DOCTYPE svg>{drawing}"), "refused"),
+        (format!("<svg><![CDATA[a & <b]]>{SVG_RECT}</svg>"), "drawn"),
+        (format!("<svg>]]>{SVG_RECT}</svg>"), "refused"),
+    ] {
+        assert_eq!(svg_outcome(&text), outcome, "{text}");
+    }
+}
+
+// OpenSCAD 2026.11-RC1 draws this curve with $fn segments however many they
+// are, until its grid runs out of points to put them on: some 90,000 at
+// $fn=100000 and at 1e6 alike. From 1e6 up we fell back to 20.
+#[test]
+fn SvgImport__ABezierStaysFineAtAHugeFn() {
+    let curves = "<svg><path d=\"M0,0 Q50,100 100,0 z\"/><path d=\"M200,0 C200,100 300,100 300,0 z\"/></svg>";
+    for (fn_, points) in [(1000.0, 1001), (1e6, 100001), (1e300, 100001)] {
+        let options = SvgOptions { disc: Discretizer { fn_, ..Default::default() }, ..Default::default() };
+        let read = load_text(|path| load_svg(path, &options), "fine.svg", curves);
+        let sizes: Vec<usize> = read.contours.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [points, points], "{fn_}");
     }
 }
 
@@ -675,6 +897,21 @@ fn DxfDim__IllegalGroupCodeStopsReading() {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0], format!("WARNING: Illegal ID 'xx' in `{path}'"));
         assert!(log[1].contains(&format!("Can't find dimension '{name}'")));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// As OpenSCAD 2026.11-RC1: warned about, and what was read before stays.
+#[test]
+fn BcovDxfDim__AnIllegalValueWarnsAndIsPassedOver() {
+    let path = temp_path("d.dxf");
+    for (code, value) in
+        [(14, "1e999"), (14, "1e-400"), (23, "abc"), (40, "7x"), (41, ""), (70, "1e999"), (70, "1.0")]
+    {
+        let entity = "0\nDIMENSION\n8\n0\n70\n1\n13\n0\n23\n0\n14\n3\n24\n4\n";
+        std::fs::write(&path, dxf_file(&format!("{entity}{code}\n{value}\n"))).unwrap();
+        let log = eval_src(&format!("echo(dxf_dim(\"{path}\"));")).messages();
+        assert_eq!(log, [format!("WARNING: Illegal value '{value}'in `{path}'"), "ECHO: 5".into()]);
     }
     std::fs::remove_file(path).unwrap();
 }

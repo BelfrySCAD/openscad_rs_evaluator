@@ -7,7 +7,8 @@ use crate::test_import_export::{entry, load_error, load_text};
 use openscad_rs_evaluator::import_dxf::{load_dxf, DxfImport};
 use openscad_rs_evaluator::import_mesh::load_three_mf;
 use openscad_rs_evaluator::import_scene::{load_vrml, load_x3d};
-use openscad_rs_evaluator::import_svg::{load_svg, SvgImport};
+use openscad_rs_evaluator::import_svg::{load_svg, SvgImport, SvgOptions};
+use openscad_rs_evaluator::segments::Discretizer;
 use openscad_rs_evaluator::zip_stored::write_stored_zip;
 
 fn dxf(path: &str) -> Result<DxfImport, String> {
@@ -163,6 +164,35 @@ fn HostileImports__SvgEntityNamedInEveryAttributeIsRefused() {
     assert!(load_error(svg, "amp.svg", text).contains("not a well-formed"));
 }
 
+/// Entities naming entities ("billion laughs"): ten times ten times ..., the last holding a letter
+/// or nothing at all, in an attribute and in text; and a chain, a ring and a parameter entity's
+/// version of the same.
+#[test]
+fn HostileImports__SvgEntitiesMultiplyingThroughOthersAreRefused() {
+    let levels = |leaf: &str, fan: usize, count: usize| {
+        let level = |k: usize| format!("<!ENTITY e{k} \"{}\">", format!("&e{};", k - 1).repeat(fan));
+        format!("<!ENTITY e0 \"{leaf}\">") + &(1..=count).map(level).collect::<String>()
+    };
+    let ring = "<!ENTITY e0 \"&e1;&e1;\"><!ENTITY e1 \"&e0;&e0;\">".to_string();
+    for (subset, last) in [
+        (levels("x", 10, 12), "e12"),
+        (levels("", 10, 12), "e12"),
+        (levels("", 2, 100), "e100"),
+        (levels("<g a='x'/>", 10, 12), "e12"),
+        (levels("x", 1, 100000), "e100000"),
+        (ring, "e0"),
+    ] {
+        for root in [format!("<svg><g a=\"&{last};\"/></svg>"), format!("<svg>&{last};</svg>")] {
+            let err = load_error(svg, "laughs.svg", format!("<!DOCTYPE svg [{subset}]>{root}"));
+            assert!(err.contains("not a well-formed"), "{root}");
+        }
+    }
+    let level = |k: usize| format!("<!ENTITY % e{k} \"{}\">", format!("&#37;e{};", k - 1).repeat(10));
+    let parameters = "<!ENTITY % e0 \" \">".to_string() + &(1..=12).map(level).collect::<String>();
+    let text = format!("<!DOCTYPE svg [{parameters}%e12;]><svg/>");
+    assert!(load_error(svg, "laughs.svg", text).contains("not a well-formed"));
+}
+
 #[test]
 fn HostileImports__SvgLargeDoctypeSubsetIsReadWithoutRecursion() {
     let blanks = " ".repeat(5_000_000);
@@ -171,6 +201,14 @@ fn HostileImports__SvgLargeDoctypeSubsetIsReadWithoutRecursion() {
     );
     // The 3x3 rect, its size read through an entity.
     assert_eq!(load_text(svg, "subset.svg", text).contours.len(), 1);
+}
+
+#[test]
+fn HostileImports__SvgCurvesTooFineForTheirNumberAreRefused() {
+    // Refused while the path is built: its points would take 160 GB.
+    let options = SvgOptions { disc: Discretizer { fn_: 1e9, ..Default::default() }, ..Default::default() };
+    let text = format!("<svg><path d=\"M0,0 {}z\"/></svg>", "Q5,5 9,0 ".repeat(100000));
+    assert!(load_error(|path| load_svg(path, &options), "fine.svg", text).contains("expands to more than"));
 }
 
 #[test]

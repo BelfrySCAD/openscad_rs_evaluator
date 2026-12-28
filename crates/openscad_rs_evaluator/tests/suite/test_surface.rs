@@ -88,6 +88,45 @@ fn Surface__UniformGrayImageVolumeMatchesLuminanceFormula() {
     assert_near!(e.bodies[0].solid().bounding_box().max.z, height, 1e-9);
 }
 
+/// OpenSCAD 2026.11-RC1 goes by the PNG signature alone, whatever the file is called; everything
+/// else is a text grid. JPEG, BMP and GIF are ours, and are likewise told by how the file begins.
+#[test]
+fn Surface__TheFilesContentDecidesBetweenImageAndGrid() {
+    for name in ["grid.png", "grid.JPG", "grid.jpeg", "grid.bmp", "grid.gif"] {
+        let e = surface(name, "1 2\n3 4\n", "");
+        assert!(e.messages().is_empty(), "{name}: {:?}", e.messages());
+        assert_eq!(e.bodies.len(), 1);
+        assert_near!(e.bodies[0].solid().volume(), 2.5, 1e-9);
+    }
+
+    // Each kind of image still reads under its own name, and a PNG under any.
+    let gray = image::DynamicImage::from(image::GrayImage::from_raw(3, 3, vec![128; 9]).unwrap());
+    let encoded = |format| {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        gray.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    };
+    // A 3x3 GIF, every pixel the same gray.
+    let mut gif = b"GIF87a\x03\0\x03\0\x81\0\0\x80\x80\x80".to_vec();
+    gif.extend([0; 9]);
+    gif.extend(b",\0\0\0\0\x03\0\x03\0\0\x08\x07\0\x01\x08\x1c\x38\x30\x20\0;");
+    for (name, bytes) in [
+        ("image.dat", grey_png(3, 3, vec![128; 9])),
+        ("image.jpg", encoded(image::ImageFormat::Jpeg)),
+        ("image.bmp", encoded(image::ImageFormat::Bmp)),
+        ("image.gif", gif),
+    ] {
+        let e = surface(name, bytes, "");
+        assert_eq!(e.bodies.len(), 1, "{name}: {:?}", e.messages());
+        assert_near!(e.bodies[0].solid().bounding_box().max.z, 50.196, 0.5);
+    }
+
+    // The signature with nothing readable after it is a broken PNG.
+    let log = surface("broken.dat", b"\x89PNG\r\n\x1a\n1 2\n", "").messages();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].contains("Can't read PNG image '"), "{}", log[0]);
+}
+
 #[test]
 fn Surface__InvertFlipsTheHeightMapping() {
     let png = grey_png(3, 3, vec![200; 9]);
@@ -121,4 +160,28 @@ fn Surface__AGridPastTheImportLimitIsRefusedWithAWarning() {
     let log = e.messages();
     assert!(!log.is_empty());
     assert!(log[0].contains("has more than 20000000 heights"));
+}
+
+#[test]
+fn BcovSurface__GridsAreReadAsOpenscadReadsThem() {
+    for (text, volume, warns) in [
+        ("1 2\n3 4", 2.5, false),                // the last line needs no newline
+        ("# hi\n1 2\n\n   \n3 4\n", 2.5, false), // comments and blank lines
+        ("1\n2\n3\n", 0.0, false),               // one column
+        ("1 2\n3 x\n4 5\n", 0.0, true),
+        ("1 2x\n3 4\n", 0.0, true),
+        ("1 2\n3 1e999\n", 0.0, true),   // a number no double holds, too big
+        ("1 2\n3 1e-400\n", 0.0, true),  // or too small
+        ("1 2\n3 # 4\n", 0.0, true),     // a comment starts a line or nothing
+        ("1 2\n3 4\n5 x", 0.0, false),   // silent in an unterminated last line
+    ] {
+        let e = surface("a.dat", text, "");
+        let found: f64 = e.bodies.iter().filter_map(|b| b.body.as_ref()).map(|b| b.volume()).sum();
+        assert_near!(found, volume, 1e-9);
+        let expected = format!(
+            "WARNING: Illegal value in '{}': bad lexical cast: source type value could not be interpreted as target",
+            temp_path("a.dat")
+        );
+        assert_eq!(e.messages(), if warns { vec![expected] } else { vec![] }, "{text}");
+    }
 }

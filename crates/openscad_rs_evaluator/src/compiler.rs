@@ -39,13 +39,20 @@ pub fn compile_expr(expr: &NodeRef, scope: Option<ScopeId>, setup: &Setup) -> Co
 }
 pub fn compile_module_body(decl: &NodeRef, setup: &Setup) -> CompiledChunk {
     let scope = setup.table().get(decl);
-    let mut chunk = compile_statements(&decl.as_::<ModuleDeclaration>().children, scope, setup);
-    chunk.self_decl = Some(decl.clone());
-    chunk
+    compile_body(&decl.as_::<ModuleDeclaration>().children, scope, Some(decl), setup)
 }
 pub fn compile_statements(stmts: &[NodeRef], scope: Option<ScopeId>, setup: &Setup) -> CompiledChunk {
+    compile_body(stmts, scope, None, setup)
+}
+fn compile_body(
+    stmts: &[NodeRef],
+    scope: Option<ScopeId>,
+    self_decl: Option<&NodeRef>,
+    setup: &Setup,
+) -> CompiledChunk {
     let table = setup.table();
-    let mut c = Compiler::new(&table, setup.coverage, scope, None, vec![]);
+    let mut c = Compiler::new(&table, setup.coverage, scope, self_decl, vec![]);
+    c.chunk.self_decl = self_decl.cloned();
     c.chunk.is_module = true;
     c.statement_list(stmts);
     c.finish()
@@ -492,12 +499,12 @@ impl<'a> Compiler<'a> {
             }
         }
         let code = inner.default_code.iter().chain([&inner.body]).flatten();
-        let free: Vec<_> = code.filter(|i| i.op == Op::LoadFree).map(|i| &inner.names[i.a as usize]).collect();
-        let has_free = !free.is_empty();
+        let free: Vec<_> = code.filter(|i| matches!(i.op, Op::LoadFree | Op::LoadFreeNoWarn)).collect();
+        let has_free = free.iter().any(|i| i.op == Op::LoadFree);
         // A module literal in it opens its own capture from this one's.
         let capture_let = !inner.module_closures.is_empty()
             || inner.closures.iter().any(|s| s.capture_let)
-            || free.iter().any(|name| !self.is_top_level_variable(name, scope))
+            || free.iter().any(|i| !self.is_top_level_variable(&inner.names[i.a as usize], scope))
             || inner.default_code.iter().chain([&inner.body]).flatten().any(|i| self.reaches_a_module(i, &inner));
         self.chunk.nested_literals.push((node.clone(), Rc::new(inner)));
         if captures.is_empty() && !has_free && !capture_let {
@@ -511,7 +518,8 @@ impl<'a> Compiler<'a> {
     /// one reads. What function_ref() and its kin name is known only when they run.
     fn reaches_a_module(&self, ins: &Instruction, chunk: &CompiledChunk) -> bool {
         match ins.op {
-            Op::BindReference => true,
+            // A render()'s statements read their names from the context.
+            Op::BindReference | Op::PushBuiltinWrap => true,
             Op::CallFn | Op::CallFnTail => {
                 let site = &chunk.calls[ins.a as usize];
                 matches!(site.callee, Callee::RenderModule | Callee::FunctionRef | Callee::ModuleRef)

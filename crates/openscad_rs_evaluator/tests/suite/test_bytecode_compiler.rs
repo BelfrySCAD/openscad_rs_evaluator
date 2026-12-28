@@ -1524,40 +1524,14 @@ fn ModuleBodyCompiles__ParentModulesCountRecoversCorrectlyAfterACaughtExceptionC
 
 #[test]
 fn ModuleBodyCompiles__NestedModuleClosureStillWorksAfterADeepUnrelatedRecursiveDetour() {
-    // Regression test for Evaluator::activeDeclRefcount_ (callCtxFor's own
-    // O(depth) callStack_ scan replaced with a refcounted set of DISTINCT
-    // active declarations -- see its own doc comment, evaluator.hpp, for
-    // the O(depth^2) perf cliff this fixes). The refcount for `deep`
-    // should go all the way back to exactly 0 once its 5000-deep
-    // recursive detour unwinds -- if the enter/exit accounting were even
-    // slightly off (e.g. missing a decrement somewhere), `deep`'s own
-    // entry would leak into activeDeclRefcount_ forever, which wouldn't
-    // break correctness here (deep's own span can't contain outer/inner's)
-    // but WOULD mean this test is exercising a real leak undetected by
-    // simpler tests. Bounding `deep`'s own recursion at a shallow depth
-    // first (to confirm it terminates cleanly) then going deep is the
-    // point: it must not corrupt the SEPARATE outer/inner closure check
-    // that runs after it, on the same Evaluator.
+    // Finding outer's variables from inner must not depend on what else has
+    // been called, however deep, before.
     let (log, mut ev) = logged_ev();
     let ast = parse_src("function deep(n) = n <= 0 ? 0 : 1 + deep(n - 1);\nmodule outer(edges) {  edges = edges * 2;  module inner() { echo(edges); }  inner();}echo(deep(5000));outer(3);");
     let scope = build_scopes(&ast);
     let ctx = EvalContext::make_root(&scope);
     ev.resolve_tree(&ast, &ctx).unwrap();
     assert_eq!(log.last(), "ECHO: 6"); // 3*2, seen via inner's own closure over outer's reassigned edges
-}
-
-#[test]
-fn ModuleBodyCompiles__ATailHopLeavesNoDeclarationActive() {
-    // A tail call swaps the declaration on its frame (recordTailCallHop);
-    // the frame's exit must retire the declaration it ended on, not the one
-    // it was entered with, or the callee stays "active" for good and every
-    // later call scans past it.
-    let mut ev = Evaluator::default();
-    let ast = parse_src("function b(n) = n <= 0 ? 0 : b(n - 1);\nfunction a(n) = b(n);\nfunction c(n) = a(n) + 1;\nx = c(3);\ny = [for (i = [0:9]) c(i)];");
-    let scope = build_scopes(&ast);
-    let ctx = EvalContext::make_root(&scope);
-    ev.resolve_tree(&ast, &ctx).unwrap();
-    assert_eq!(ev.active_declaration_count(), 0);
 }
 
 // Op::Call* read their arguments straight off the calling frame's operand

@@ -296,9 +296,15 @@ fn arc_to(path: &mut Path, arc: &Arc, disc: &Discretizer) {
         path.push([x + cx, y + cy]);
     }
 }
-/// How far along each point of a curve is, and how far from its end. $fa and $fs play no part.
+/// $fn, but at least 20; $fa and $fs play no part. Nor more than 100,000: about where OpenSCAD's
+/// own curve stops getting finer, its points snapping together, and where filling one starts to
+/// take minutes.
+fn curve_segments(disc: &Discretizer) -> i32 {
+    if disc.fn_.is_finite() { disc.fn_.clamp(20.0, 100_000.0) as i32 } else { 20 }
+}
+/// How far along each point of a curve is, and how far from its end.
 fn curve_steps(disc: &Discretizer) -> impl Iterator<Item = (f64, f64)> {
-    let n = if disc.fn_.is_finite() && disc.fn_ < 1e6 { (disc.fn_ as i32).max(20) } else { 20 };
+    let n = curve_segments(disc);
     (1..=n).map(move |i| {
         let a = f64::from(i) * (1.0 / f64::from(n));
         (a, 1.0 - a)
@@ -363,6 +369,7 @@ struct PathReader<'a> {
     last_cubic: bool,
     last_quad: bool,
     closed: bool,
+    curve_points: usize,
 }
 impl PathReader<'_> {
     fn read(&mut self, data: &str) -> Load {
@@ -422,17 +429,26 @@ impl PathReader<'_> {
         }
         axis == 1
     }
-    fn draw_cubic(&mut self) {
+    /// Counted here, not only once the path is whole: many curves at a huge $fn fill the memory.
+    fn count_curve(&mut self) -> Load {
+        self.curve_points += curve_segments(self.disc) as usize;
+        if self.curve_points > MAX_IMPORT_ELEMENTS { Err(too_large("SVG")) } else { Ok(()) }
+    }
+    fn draw_cubic(&mut self) -> Load {
+        self.count_curve()?;
         let (at, c1, c2, to, disc) = (self.at, self.c1, self.c2, self.to, self.disc);
         cubic_to(self.path(), at, c1, c2, to, disc);
         self.end_segment();
         self.last_cubic = true;
+        Ok(())
     }
-    fn draw_quad(&mut self) {
+    fn draw_quad(&mut self) -> Load {
+        self.count_curve()?;
         let (at, c1, to, disc) = (self.at, self.c1, self.to, self.disc);
         quad_to(self.path(), at, c1, to, disc);
         self.end_segment();
         self.last_quad = true;
+        Ok(())
     }
     fn move_to(&mut self) -> Load {
         self.command = if self.command == 'm' { 'l' } else { 'L' };
@@ -478,7 +494,7 @@ impl PathReader<'_> {
             ('C', _) => {
                 if self.read_end(4, v) {
                     (self.c1, self.c2) = (self.place_of(self.c1), self.place_of(self.c2));
-                    self.draw_cubic();
+                    self.draw_cubic()?;
                 }
             }
             ('S', 0) => {
@@ -490,14 +506,14 @@ impl PathReader<'_> {
             ('S', _) => {
                 if self.read_end(2, v) {
                     self.c2 = self.place_of(self.c2);
-                    self.draw_cubic();
+                    self.draw_cubic()?;
                 }
             }
             ('Q', p @ (0 | 1)) => self.c1[p as usize] = v,
             ('Q', _) => {
                 if self.read_end(2, v) {
                     self.c1 = self.place_of(self.c1);
-                    self.draw_quad();
+                    self.draw_quad()?;
                 }
             }
             ('T', p) => {
@@ -506,7 +522,7 @@ impl PathReader<'_> {
                     self.c1 = if self.last_quad { mirrored } else { self.at };
                 }
                 if self.read_end(0, v) {
-                    self.draw_quad();
+                    self.draw_quad()?;
                 }
             }
             ('M', _) => {
@@ -564,6 +580,7 @@ fn path_data(data: &str, stroke: Stroke, disc: &Discretizer) -> Load<Vec<Path>> 
         last_cubic: false,
         last_quad: false,
         closed: false,
+        curve_points: 0,
     };
     reader.read(data)?;
     reader.finish()

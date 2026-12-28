@@ -6,7 +6,7 @@
 //! outlives its maker holds one, so what it captured stays.
 
 use crate::value::Value;
-use openscad_rs_parser::SharedString;
+use openscad_rs_parser::{ScopeId, SharedString};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,6 +22,8 @@ struct Level {
     handles: u32,
     /// It holds a bound method's `self`.
     binds_self: bool,
+    /// On a module call's own level: the scope its body's declarations are declared in.
+    body: Option<ScopeId>,
 }
 
 pub struct ScopeTrailStorage<T> {
@@ -41,7 +43,7 @@ impl<T> Default for ScopeTrailStorage<T> {
             names: vec![],
             stacks: vec![],
             dirty: vec![vec![]],
-            levels: vec![Level { parent: 0, handles: 0, binds_self: false }],
+            levels: vec![Level { parent: 0, handles: 0, binds_self: false, body: None }],
         }
     }
 }
@@ -53,7 +55,7 @@ impl<T: Clone> ScopeTrailStorage<T> {
 
     /// `parent`: the level reads continue at, 0 for none.
     pub fn open_level(&mut self, parent: i32) -> i32 {
-        self.levels.push(Level { parent, handles: 1, binds_self: false });
+        self.levels.push(Level { parent, handles: 1, binds_self: false, body: None });
         if self.dirty.len() < self.levels.len() {
             self.dirty.push(vec![]);
         }
@@ -217,6 +219,32 @@ impl<T: Clone> TrailView<T> {
     }
     pub fn mark_binds_self(&self) {
         self.storage.borrow_mut().levels[self.level as usize].binds_self = true;
+    }
+    pub fn mark_body(&self, scope: Option<ScopeId>) {
+        self.storage.borrow_mut().levels[self.level as usize].body = scope;
+    }
+    /// The level, on the way out from this one, of the call of the module whose body `scope` is.
+    pub fn body_level(&self, scope: ScopeId) -> Option<Self> {
+        let mut s = self.storage.borrow_mut();
+        let mut level = self.level;
+        while level > 0 && s.levels[level as usize].body != Some(scope) {
+            level = s.levels[level as usize].parent;
+        }
+        if level <= 0 {
+            return None;
+        }
+        s.levels[level as usize].handles += 1;
+        Some(TrailView { storage: self.storage.clone(), level })
+    }
+    /// A new level beside this one: it sees what is around this one, and nothing of it.
+    pub fn open_sibling(&self) -> Self {
+        let mut s = self.storage.borrow_mut();
+        let parent = s.levels[self.level as usize].parent;
+        if parent > 0 {
+            s.levels[parent as usize].handles += 1;
+        }
+        let level = s.open_level(parent);
+        TrailView { storage: self.storage.clone(), level }
     }
     pub fn set(&self, name: &str, value: T) {
         let replaced = self.storage.borrow_mut().set(name, value, self.level);

@@ -41,10 +41,6 @@ A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_
   most is `quick_step` in `vm.rs`; a call must not allocate (`TrailView` is a counted level, not an `Rc`).
   A large union is as slow as its parts that run on one core: `MANIFOLD_TIMING=1` prints its steps.
 
-## Kept on purpose
-
-- A function captured by `let` in a module can miss itself in its own body, as in C++.
-
 ## Known differences from C++
 
 - `clipper2-rust` stays at 1.3.0. 2.x finds crossings in another way and leaves spikes in 2D unions.

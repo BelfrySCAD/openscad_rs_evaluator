@@ -1,9 +1,9 @@
 //! dxf_dim() and dxf_cross(): numbers measured in a DXF file. They read the file in a way of their
-//! own, not as import() does.
+//! own; only what counts as a number is the same as for import().
 
 use super::import::{resolve_file_path, text_of};
 use super::prelude::*;
-use crate::import_text::{read_text, stod};
+use crate::import_text::{is_dxf_number, parse_dxf_number, read_text};
 use std::f64::consts::PI;
 
 /// The group values of an entity that the two functions use.
@@ -36,10 +36,6 @@ impl Query {
     }
 }
 
-/// 0 when it is no number.
-fn to_number(s: &str) -> f64 {
-    stod(s).map_or(0.0, |n| n.0)
-}
 fn string_or_empty(v: &Value) -> String {
     v.as_str().map(|s| s.to_string()).unwrap_or_default()
 }
@@ -59,19 +55,25 @@ fn read_dxf(ev: &mut Evaluator, text: &str, path: &str, origin: Pt, scale: f64) 
             entities.push(DxfEntity { kind: value.to_string(), ..Default::default() });
             continue;
         }
+        let parsed = parse_dxf_number(code.into(), value);
+        if is_dxf_number(code.into()) && parsed.is_none() {
+            ev.emit_warning(format!("WARNING: Illegal value '{value}'in `{path}'"));
+            continue;
+        }
+        let n = parsed.unwrap_or(0.0);
         let Some(e) = entities.last_mut() else { continue };
         match code {
             8 => e.layer = value.to_string(),
             1 => e.name = value.to_string(),
-            70 => e.flags = to_number(value) as i32,
-            50 => e.angle = to_number(value),
-            51 => e.end_angle = to_number(value),
-            40 => e.radius = to_number(value) * scale,
+            70 => e.flags = n as i32,
+            50 => e.angle = n,
+            51 => e.end_angle = n,
+            40 => e.radius = n * scale,
             10..=16 | 20..=26 => {
                 let (slot, axis) = (code as usize % 10, code as usize / 10 - 1);
                 let is_offset = e.kind == "DIMENSION" && matches!(slot, 1 | 2 | 6);
                 let from = if is_offset { 0.0 } else { origin[axis] };
-                [&mut e.x, &mut e.y][axis][slot] = (to_number(value) - from) * scale;
+                [&mut e.x, &mut e.y][axis][slot] = (n - from) * scale;
             }
             _ => {}
         }

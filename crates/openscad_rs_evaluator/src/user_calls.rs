@@ -49,15 +49,14 @@ pub fn is_geometry_statement(n: &Node) -> bool {
 pub fn declared_in_module(decl: &Node, scopes: &ScopeTable) -> bool {
     scopes.get(decl).is_some_and(|s| scopes.parent(s).is_some())
 }
-/// A reference to a function or module declared in a module keeps the variables visible in `ctx`,
-/// as a literal written there would.
+/// A reference to a function or module declared in a module keeps the variables of the running call
+/// of that module.
 pub(crate) fn bind_reference(v: Value, ctx: &EvalContext) -> Value {
     let Value::Closure(c) = &v else { return v };
-    let nested = c.decl.as_ref().or(c.module_decl.as_ref()).is_some_and(|d| declared_in_module(d, &ctx.scopes.borrow()));
-    if !nested {
-        return v;
-    }
-    Value::Closure(Rc::new(Closure { captured_let: Some(ctx.let_.open_child(false)), ..(**c).clone() }))
+    let decl = c.decl.as_ref().or(c.module_decl.as_ref());
+    let Some(decl) = decl.filter(|d| declared_in_module(d, &ctx.scopes.borrow())) else { return v };
+    let captured_let = ctx.scope_of(decl).and_then(|s| ctx.let_.body_level(s));
+    Value::Closure(Rc::new(Closure { captured_let, ..(**c).clone() }))
 }
 
 /// Whether the call is children() with a `separate` argument.
@@ -149,8 +148,9 @@ impl Evaluator {
 
     // --- contexts ---
 
-    /// The context of the body of `decl`. A declaration within a running one sees that one's
-    /// variables; the second result says so.
+    /// The context of the body of `decl`. Its variables are those around the declaration, never the
+    /// caller's: for one in a module's body, those of the very call of the module it was made in.
+    /// The second result says so.
     pub(crate) fn call_ctx_for(
         &self,
         decl: &NodeRef,
@@ -167,18 +167,15 @@ impl Evaluator {
         if let Some(captured) = captured {
             return (ctx.call_ctx_from_captured_let(captured, o), false);
         }
-        let p = &decl.position;
-        let encloses = |(d, _): &(NodeRef, usize)| {
-            let q = &d.position;
-            (q.start_offset, q.end_offset) != (p.start_offset, p.end_offset)
-                && q.start_offset <= p.start_offset
-                && p.end_offset <= q.end_offset
-                && q.origin == p.origin
-        };
-        if !top_level && self.active_decls.iter().any(encloses) {
-            return (ctx.child_ctx(o), true);
+        let Some(scope) = scope.filter(|_| !top_level) else { return (ctx.call_ctx(o), false) };
+        // In a module, whose children() it can still forward.
+        o.children_nodes.get_or_insert_with(|| ctx.children_nodes.clone());
+        o.children_caller_ctx = o.children_caller_ctx.or_else(|| ctx.children_caller_ctx.clone());
+        match ctx.let_.body_level(scope) {
+            Some(body) => (ctx.call_ctx_from_captured_let(&body, o), true),
+            // A literal that captured nothing, so needs none of the module's variables.
+            None => (ctx.call_ctx(o), false),
         }
-        (ctx.call_ctx(o), false)
     }
     /// `None` when the body must see the variables of a running call, so that call must go on.
     pub(crate) fn isolated_call_ctx(
@@ -207,6 +204,8 @@ impl Evaluator {
             ..Default::default()
         };
         let mut inner = self.call_ctx_for(decl, ctx, captured, o).0;
+        let first = decl.as_::<ModuleDeclaration>().children.first();
+        inner.let_.mark_body(first.and_then(|n| ctx.scope_of(n)));
         inner.via_children = ctx.via_children;
         inner.dyn_.set("$children", Value::Num(count as f64));
         let set = |name: &SharedString, v: Value| {
@@ -215,7 +214,8 @@ impl Evaluator {
         for (name, v) in &bound.0 {
             set(name, v.clone());
         }
-        // A default sees the caller's $-variables, but no variables and no other parameters.
+        // A default sees the caller's $-variables and what is around the declaration, but no other
+        // parameters.
         let mut default_ctx = None;
         for p in &decl.as_::<ModuleDeclaration>().parameters {
             let name = &p.name.name;
@@ -228,7 +228,7 @@ impl Evaluator {
             };
             let c = default_ctx.get_or_insert_with(|| EvalContext {
                 dyn_: ctx.dyn_.clone(),
-                let_: inner.let_.open_child(true),
+                let_: inner.let_.open_sibling(),
                 dyn_positions: ctx.dyn_positions.clone(),
                 via_children: false,
                 ..inner.clone()
@@ -242,19 +242,6 @@ impl Evaluator {
 
     // --- entering and leaving ---
 
-    fn enter_decl(&mut self, decl: &NodeRef) {
-        match self.active_decls.iter_mut().rev().find(|(d, _)| Arc::ptr_eq(d, decl)) {
-            Some((_, n)) => *n += 1,
-            None => self.active_decls.push((decl.clone(), 1)),
-        }
-    }
-    fn exit_decl(&mut self, decl: &NodeRef) {
-        let i = self.active_decls.iter().rposition(|(d, _)| Arc::ptr_eq(d, decl)).expect("it was entered");
-        self.active_decls[i].1 -= 1;
-        if self.active_decls[i].1 == 0 {
-            self.active_decls.remove(i);
-        }
-    }
     /// `counted`: the call nests native code, of which there may be only so much.
     pub(crate) fn enter_user_call(
         &mut self,
@@ -289,7 +276,6 @@ impl Evaluator {
             body_ctx: self.hooked().then(|| ctx.clone()),
         });
         self.module_call_depth += is_module as usize;
-        self.enter_decl(decl);
         let mut prev_ctx = None;
         if self.hooked() {
             prev_ctx = self.last_ctx.replace(ctx.clone());
@@ -304,8 +290,7 @@ impl Evaluator {
         self.exit_user_call(h);
     }
     pub(crate) fn exit_user_call(&mut self, h: UserCallHandle) {
-        let frame = self.call_stack.pop().expect("a running call");
-        self.exit_decl(&frame.decl);
+        self.call_stack.pop().expect("a running call");
         self.module_call_depth -= (h.kind == FrameKind::Module) as usize;
         self.native_call_depth -= h.counted as usize;
         if let Some(p) = h.profile {
@@ -324,11 +309,6 @@ impl Evaluator {
         *hops += 1;
         if *hops > MAX_TAIL_CALLS {
             return Err(self.error(&format!("Recursion detected calling function '{name}'"), decl));
-        }
-        let old = self.call_stack.last().expect("a running call").decl.clone();
-        if !Arc::ptr_eq(&old, decl) {
-            self.exit_decl(&old);
-            self.enter_decl(decl);
         }
         self.cover_hit(decl);
         let frame = self.call_stack.last_mut().unwrap();
