@@ -4,6 +4,7 @@
 use super::booleans::{split_by_role, to_section, RoleSplit};
 use super::eval_block;
 use super::prelude::*;
+use crate::geom::contour_area;
 use crate::mesh_check::{repair_mesh, DEFAULT_WELD_TOLERANCE};
 use clipper2_rust::FillRule;
 use manifold_rust::cross_section::CrossSection;
@@ -82,9 +83,32 @@ pub fn generate_hull(
 
 // --- fill() ---
 
-// CLEAN-ROOM: reimplement from the behaviour specification.
-pub fn generate_fill(_: &mut Evaluator, _: &CsgParams, _: &[CsgRef], _: &NodeRef) -> EvalResult<Vec<ColoredBody>> {
-    Ok(vec![])
+/// `shape` without its holes: the contours that run counter-clockwise.
+fn without_holes(shape: &Section) -> Section {
+    let outlines = shape.polygons().iter().filter(|ring| contour_area(ring) > 0.0).cloned().collect();
+    Section::new(&outlines, FillRule::NonZero)
+}
+
+/// The outlines of the flat children's union, without its holes, which also covers what stands in them.
+/// A bay that is open to the outside stays open, and so does the space between pieces that touch only
+/// at points. A hole that touches the top of its outline is left as it is: Clipper2 makes it a part of
+/// that outline, and OpenSCAD gives the same. Solids add nothing but a warning. Written from a behaviour
+/// specification, not from OpenSCAD's source.
+pub fn generate_fill(
+    ev: &mut Evaluator,
+    _: &CsgParams,
+    children: &[CsgRef],
+    node: &NodeRef,
+) -> EvalResult<Vec<ColoredBody>> {
+    let split = split_by_role(flatten_bodies(children));
+    if split.foreground.iter().any(|b| b.body.is_some()) {
+        ev.warn("fill() not yet implemented for 3D", Some(&node.position));
+    }
+    let filled = to_section(&split.foreground).filter(|s| !s.is_empty()).map(|s| ColoredBody {
+        color: split.foreground[0].color,
+        ..ColoredBody::flat(without_holes(&s))
+    });
+    Ok(with_others(filled.into_iter().collect(), split))
 }
 
 // --- minkowski() ---

@@ -249,7 +249,7 @@ fn to_paths(p: &Polygons) -> c2::PathsD {
 fn from_paths(p: &c2::PathsD) -> Section {
     Section::raw(p.iter().map(|c| c.iter().map(|p| Vec2::new(p.x, p.y)).collect()).collect())
 }
-fn contour_area(p: &[Vec2]) -> f64 {
+pub fn contour_area(p: &[Vec2]) -> f64 {
     let mut prev = p.last().copied().unwrap_or_default();
     let mut sum = 0.0;
     for &c in p {

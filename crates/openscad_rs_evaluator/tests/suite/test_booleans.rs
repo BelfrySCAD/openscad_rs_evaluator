@@ -658,11 +658,11 @@ fn Fill__LeavesADisjointRegionDisjoint() {
 
 #[test]
 fn Fill__HoleLeftOpenToTheOutsideIsNotAHole() {
-    let e = eval_src(
-        "fill() difference() { difference() { circle(10, $fn=64); circle(8, $fn=64); } square(3); }");
+    // A slot through one wall of the ring: a C, whose inside is a bay.
+    let e = eval_src("fill() difference() { square(20); translate([2,2]) square(16); translate([9,-1]) square([2,4]); }");
     assert_eq!(e.bodies.len(), 1);
     assert!(e.bodies[0].section.is_some());
-    assert_near!(e.bodies[0].flat().area(), 313.6548, 0.01);
+    assert_near!(e.bodies[0].flat().area(), 400.0 - 256.0 - 4.0, 1e-6);
 }
 
 #[test]
@@ -685,6 +685,161 @@ fn Fill__ThreeDeeChildWarnsAndContributesNothing() {
 fn Fill__NoChildrenIsEmptyNotAnError() {
     let e = eval_src("fill();");
     assert!(e.bodies.is_empty());
+}
+
+fn filled_area(code: &str) -> f64 {
+    let e = eval_src(code);
+    assert_eq!(e.bodies.len(), 1, "{code}");
+    e.bodies[0].flat().area()
+}
+
+#[test]
+fn Fill__AreasAreOpenScads() {
+    // From OpenSCAD 2026.11-RC1.
+    let shapes = [
+        (400.0, "fill() difference(){square(20);translate([5,5])square(5);}"),
+        (400.0, "fill() {difference(){square(20);translate([2,2])square(16);} translate([8,8])square(2);}"),
+        (460.0, "fill() {difference(){square(20);translate([5,-1])square([10,16]);} translate([0,-3])square([20,4]);}"),
+        (250.0, "fill() difference(){square(20);translate([5,-1])square([10,16]);}"),
+        (50.0, "fill() {square(5);translate([5,5])square(5);}"),
+        (50.0, "fill() polygon([[0,0],[10,10],[10,0],[0,10]]);"),
+        (100.0, "fill() difference(){square(10);polygon([[0,5],[5,2],[5,8]]);}"),
+        (100.0, "fill() polygon([[0,0],[10,0],[10,10],[0,10],[2,2],[8,2],[8,8],[2,8]],[[0,1,2,3],[4,5,6,7]]);"),
+        (144.0, "fill() difference(){square(12);translate([3,3])square(3);translate([6,6])square(3);}"),
+    ];
+    for (area, code) in shapes {
+        assert_near!(filled_area(code), area, 1e-6);
+    }
+}
+
+#[test]
+fn Fill__AHoleThatOtherChildrenCloseIsFilled() {
+    // A U and the bar across its mouth: neither has a hole.
+    let u = "difference() { square(10); translate([2,2]) square([6,9]); }";
+    assert_near!(filled_area(&format!("fill() {u}")), 100.0 - 48.0, 1e-6);
+    assert_near!(filled_area(&format!("fill() {{ {u} translate([0,9]) square([10,1]); }}")), 100.0, 1e-6);
+}
+
+#[test]
+fn Fill__AHoleThatTouchesTheOutlineIsFilledExceptAtTheTop() {
+    // From OpenSCAD 2026.11-RC1. A hole that touches the top side is a part of the outline that Clipper2
+    // makes, so it stays open. That is a quirk of OpenSCAD, and kept.
+    let shapes = [
+        (85.0, "fill() difference(){square(10);polygon([[5,10],[2,5],[8,5]]);}"),
+        (100.0, "fill() difference(){square(10);polygon([[10,5],[5,8],[5,2]]);}"),
+        (100.0, "fill() difference(){square(10);polygon([[5,0],[8,5],[2,5]]);}"),
+        (100.0, "fill() difference(){square(10);polygon([[0,0],[6,3],[3,6]]);}"),
+        (100.0, "fill() rotate(37) difference(){square(10);polygon([[0,5],[5,2],[5,8]]);}"),
+    ];
+    for (area, code) in shapes {
+        assert_near!(filled_area(code), area, 1e-6);
+    }
+}
+
+#[test]
+fn Fill__PiecesThatTouchOnlyAtPointsEncloseNothing() {
+    // From OpenSCAD 2026.11-RC1: what lies between them is open to the outside.
+    let shapes = [
+        (4.0, "fill() for (p = [[1,0],[0,1],[2,1],[1,2]]) translate(p) square(1);"),
+        (50.0, "fill() difference() { square(10); polygon([[0,5],[5,0],[10,5],[5,10]]); }"),
+        (100.0, "fill() {square(5);translate([5,5])square(5);translate([10,0])square(5);translate([5,-5])square(5);}"),
+    ];
+    for (area, code) in shapes {
+        assert_near!(filled_area(code), area, 1e-6);
+    }
+}
+
+#[test]
+fn Fill__ChildrenThatMakeNothingGiveNothingAndNoMessage() {
+    for code in [
+        "fill();",
+        "fill() { }",
+        "fill() if (false) square(1);",
+        "fill() square(0);",
+        "fill() difference() { square(1); square(2); }",
+    ] {
+        let e = eval_src(code);
+        assert!(e.bodies.is_empty(), "{code}");
+        assert_eq!(e.messages(), Vec::<String>::new(), "{code}");
+    }
+}
+
+#[test]
+fn Fill__SaysOnceThatItTakesNoSolids() {
+    let e = eval_src("\nfill() {\n  cube(1);\n  sphere(2);\n}");
+    assert!(e.bodies.is_empty());
+    let messages = e.messages();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].starts_with("WARNING: fill() not yet implemented for 3D in file "), "{}", messages[0]);
+    assert!(messages[0].contains(", line 2"), "{}", messages[0]);
+}
+
+#[test]
+fn Fill__AnEmptySolidIsASolidToo() {
+    let e = eval_src("fill() cube(0);");
+    assert!(e.bodies.is_empty());
+    assert_eq!(e.messages().len(), 1);
+    assert!(e.said("fill() not yet implemented for 3D"));
+}
+
+#[test]
+fn Fill__AFlatChildBeforeASolidIsStillFilled() {
+    let code = "fill() { difference() { square(4); translate([1,1]) square(1); } cube(9); }";
+    assert_near!(filled_area(code), 16.0, 1e-6);
+}
+
+#[test]
+fn Fill__ArgumentsAreUnexpected() {
+    let e = eval_src("fill(1, colour=2) square(3);");
+    assert_eq!(e.bodies.len(), 1);
+    assert_near!(e.bodies[0].flat().area(), 9.0, 1e-9);
+    assert_eq!(e.messages().len(), 2);
+    assert!(e.said("Too many unnamed arguments supplied"));
+    assert!(e.said("variable \"colour\" not specified as parameter"));
+}
+
+#[test]
+fn Fill__ChildrenAreAScopeOfTheirOwn() {
+    let e = eval_src("a = 1; fill() { a = 3; echo(inside=a); square(a); } echo(after=a);");
+    assert_eq!(e.messages(), ["ECHO: inside = 3", "ECHO: after = 1"]);
+    assert_eq!(e.bodies.len(), 1);
+    assert_near!(e.bodies[0].flat().area(), 9.0, 1e-9);
+}
+
+#[test]
+fn Fill__MarkedChildrenComeAfterTheFilledShapeUnchanged() {
+    // Each of them a ring of its own size, so that one filled or left out would show.
+    let e = eval_src(
+        "module ring(s) difference() { square(s); translate([1,1]) square(1); }\
+         fill() { !ring(3); #translate([20,0]) ring(4); %ring(5); ring(10); }");
+    let expected = [
+        (BodyRole::Normal, 116.0), // the `#` one takes part too
+        (BodyRole::Background, 24.0),
+        (BodyRole::HighlightGhost, 15.0),
+        (BodyRole::ShowOnly, 8.0),
+    ];
+    assert_eq!(e.bodies.len(), expected.len());
+    for (b, (role, area)) in e.bodies.iter().zip(expected) {
+        assert_eq!(b.role, role);
+        assert_near!(b.flat().area(), area, 1e-6);
+    }
+}
+
+#[test]
+fn Fill__AnOpenMeshPassesThrough() {
+    let e = eval_src("fill() polyhedron([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]]);");
+    assert_eq!(e.bodies.len(), 1);
+    assert!(e.bodies[0].is_display_only());
+}
+
+#[test]
+fn Fill__HasTheColourOfTheFirstChildThatTakesPart() {
+    let e = eval_src(
+        "fill() { %color(\"lime\") square(1); color(\"red\") square(2); color(\"blue\") translate([5,0]) square(2); }");
+    assert_eq!(e.bodies.len(), 2);
+    assert_near!(e.bodies[0].flat().area(), 8.0, 1e-6);
+    assert_eq!(e.bodies[0].color, Some([1.0, 0.0, 0.0, 1.0]));
+    assert!(eval_src("fill() { square(2); color(\"blue\") square(3); }").bodies[0].color.is_none());
 }
 
 // -- Mixed 2D/3D children -------------------------------------------------
