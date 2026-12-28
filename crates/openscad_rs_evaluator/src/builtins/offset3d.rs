@@ -496,12 +496,19 @@ impl<'a> Builder<'a> {
             nbr[e.b].push(e.a);
         }
         // To have no concave edge is not enough: a neighbour can still stand in front of a face that
-        // it has no edge with.
+        // it has no edge with. By more than the angle that FLAT calls flat, or a cube whose sides are
+        // flat to 1e-8 lost its corners.
+        let slack = (2.0 * (1.0 - FLAT)).sqrt();
         let concave = |v: usize| {
-            let front = |t: &usize| nbr[v].iter().any(|u| dot(self.n[*t], self.v[*u] - self.v[v]) > 1e-9 * self.scale);
+            let front = |t: &usize| {
+                nbr[v].iter().any(|u| {
+                    let w = self.v[*u] - self.v[v];
+                    dot(self.n[*t], w) > (1e-9 * self.scale).max(slack * length(w))
+                })
+            };
             self.vert_faces[v].iter().any(front)
         };
-        let concave_at = (0..self.v.len()).map(concave).collect();
+        let mut concave_at: Vec<bool> = (0..self.v.len()).map(concave).collect();
         let vanished: Vec<bool> = (0..self.t.len()).map(|t| self.vanishes(t)).collect();
 
         let count = self.t.len();
@@ -521,6 +528,9 @@ impl<'a> Builder<'a> {
         self.part = (0..count).map(|t| find(&mut part, t)).collect();
         self.flat = (0..count).map(|t| find(&mut flat, t)).collect();
         let is_concave = |e: &&Edge| !self.is_flat(e.ts[0], e.ts[1]) && !self.is_convex(e.ts[0], e.ts[1], e.a, e.b);
+        for e in self.edges.iter().filter(is_concave) {
+            (concave_at[e.a], concave_at[e.b]) = (true, true);
+        }
         self.concave_parts = self.edges.iter().filter(is_concave).map(|e| self.part[e.ts[0]]).collect();
         for t in 0..count {
             self.members.entry(self.flat[t]).or_default().push(t);

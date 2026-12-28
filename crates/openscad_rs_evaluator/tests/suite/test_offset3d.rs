@@ -155,6 +155,15 @@ fn Offset3D__SidesFlatToRoundingKeepTheirSlabs() {
 }
 
 #[test]
+fn Offset3D__SidesFlatToAHairKeepTheirCorners() {
+    // A neighbour 1e-9 in front of a side made the corner a saddle, which has no miter: the corner came
+    // out cut off, 0.04 short.
+    for e in ["3e-10", "3e-9", "3e-8"] {
+        assert_near!(vol(&format!("{} offset(delta=0.5) part();", uneven(e))), 27.0, 1e-5);
+    }
+}
+
+#[test]
 fn Offset3D__FarFromTheOriginIsTheSame() {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.
