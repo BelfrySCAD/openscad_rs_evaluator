@@ -93,7 +93,7 @@ pub(super) struct StraightSkeleton {
 impl StraightSkeleton {
     pub fn new(contours: &Contours, to_world: f64) -> Self {
         let mut s = StraightSkeleton {
-            mesh: RoofMesh::new(to_world),
+            mesh: RoofMesh::new(contours, to_world),
             sides: vec![],
             verts: vec![],
             reflex: vec![],
@@ -128,15 +128,11 @@ impl StraightSkeleton {
     }
 
     pub fn build(mut self) -> Result<Solid, &'static str> {
-        // What doubles back in the outline goes before anything moves.
-        self.settle((0..self.verts.len()).filter(|v| self.verts[*v].fold).collect());
         for v in 0..self.verts.len() {
-            if self.verts[v].alive {
-                self.schedule_edge(v);
-                if self.verts[v].reflex {
-                    self.reflex.push(v);
-                    self.recompute(v);
-                }
+            self.schedule_edge(v);
+            if self.verts[v].reflex {
+                self.reflex.push(v);
+                self.recompute(v);
             }
         }
         let mut budget = 64 * self.verts.len() + 1024;
@@ -170,7 +166,7 @@ impl StraightSkeleton {
         }
         // A hole joined to the outline at a corner stays joined: apart, but touching, it would be filled in.
         self.mesh.fill(&cleaned(&self.floor, false), false);
-        Ok(self.mesh.build())
+        Ok(self.mesh.build(true))
     }
 
     /// The vertex of the mesh for each node: that of the highest one close by. Events a hair apart
@@ -573,8 +569,6 @@ fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>, split: bool) {
         let n = kept.len();
         if kept[0] == kept[n - 1] || (n >= 3 && kept[n - 2] == kept[0]) {
             kept.pop();
-        } else if n >= 3 && kept[1] == kept[n - 1] {
-            kept.remove(0);
         } else {
             break;
         }
@@ -611,15 +605,5 @@ mod tests {
         assert_eq!(clean(&[0, 1, 2, 1]), [[0; 3]; 0]);
         // Two triangles that touch.
         assert_eq!(clean(&[0, 1, 2, 0, 3, 4]), [[0, 1, 2], [0, 3, 4]]);
-    }
-    #[test]
-    fn an_outline_that_doubles_back_is_folded_first() {
-        let outline = |p: &[(f64, f64)]| vec![p.iter().map(|&(x, y)| Vec2::new(x, y) * 65536.0).collect()];
-        let square = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)];
-        let spike = [(0., 0.), (4., 0.), (4., 4.), (2., 4.), (2., 6.), (2., 4.), (0., 4.)];
-        let roof = |p: &[(f64, f64)]| StraightSkeleton::new(&outline(p), 1.0 / 65536.0).build().unwrap().volume();
-        assert!((roof(&square) - 32.0 / 3.0).abs() < 1e-9);
-        assert!((roof(&spike) - 32.0 / 3.0).abs() < 1e-9);
-        assert_eq!(roof(&[(0., 0.), (4., 0.)]), 0.0);
     }
 }

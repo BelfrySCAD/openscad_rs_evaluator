@@ -28,14 +28,18 @@ fn place(p: Vec2) -> Place {
 /// The mesh as it grows, in steps of the grid.
 pub(super) struct RoofMesh {
     to_world: f64,
+    /// Of the outline.
+    area: f64,
     at: HashMap<Place, usize>,
     points: Vec<Vec3>,
     /// Each from its least vertex on.
     triangles: BTreeSet<[usize; 3]>,
 }
 impl RoofMesh {
-    pub fn new(to_world: f64) -> Self {
-        RoofMesh { to_world, at: HashMap::new(), points: vec![], triangles: BTreeSet::new() }
+    pub fn new(contours: &Contours, to_world: f64) -> Self {
+        let sides = contours.iter().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
+        let area = sides.map(|(a, b)| cross2(*a, *b) / 2.0).sum();
+        RoofMesh { to_world, area, at: HashMap::new(), points: vec![], triangles: BTreeSet::new() }
     }
     /// The one vertex at this place.
     pub fn vertex(&mut self, p: Vec2, z: f64) -> usize {
@@ -76,9 +80,6 @@ impl RoofMesh {
         for l in loops {
             let mut ids = l.clone();
             ids.dedup();
-            while ids.len() > 1 && ids.first() == ids.last() {
-                ids.pop();
-            }
             if ids.len() >= 3 {
                 polygons.push(ids.iter().map(|i| PolyVert { pos: self.position(*i), idx: *i as i32 }).collect());
             }
@@ -95,19 +96,39 @@ impl RoofMesh {
             }
         }
     }
-    pub fn build(self) -> Solid {
+    /// The solid, or an empty one if the facets do not make a roof: they have to close, and seen from
+    /// above to cover the floor just once. If all are to rise at 45 degrees, their area says whether they do.
+    pub fn build(self, all_at_45: bool) -> Solid {
         let mut mesh = MeshGL64 {
             num_prop: 3,
             vert_properties: self.points.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
             tri_verts: self.triangles.iter().flatten().map(|i| *i as u64).collect(),
             ..Default::default()
         };
-        let body = Solid::from_mesh64(&mesh);
-        if body.status() == MeshError::NoError {
-            return body;
+        let mut body = Solid::from_mesh64(&mesh);
+        if body.status() != MeshError::NoError {
+            mesh.merge();
+            body = Solid::from_mesh64(&mesh);
         }
-        mesh.merge();
-        Solid::from_mesh64(&mesh)
+        // Asked of the solid, which leaves out facets that lie on each other.
+        let made = body.get_mesh_gl64(-1);
+        let at = |v: u64| {
+            let i = v as usize * made.num_prop as usize;
+            Vec2::new(made.vert_properties[i], made.vert_properties[i + 1]) / self.to_world
+        };
+        let seen: f64 = made
+            .tri_verts
+            .chunks_exact(3)
+            .map(|t| cross2(at(t[1]) - at(t[0]), at(t[2]) - at(t[0])).abs() / 2.0)
+            .sum();
+        // Merging vertices a hair apart may fold or tilt a little.
+        let near = |area: f64, floors: f64| (area - floors * self.area).abs() <= 1e-3 * self.area;
+        let surface = body.surface_area() / (self.to_world * self.to_world);
+        if near(seen, 2.0) && (!all_at_45 || near(surface, 1.0 + 2f64.sqrt())) {
+            body
+        } else {
+            Solid::default()
+        }
     }
 }
 
@@ -228,7 +249,7 @@ impl VoronoiRoof {
             }
         }
         let (cells, half_edges, vertices) = diagram(&edges)?;
-        let mesh = RoofMesh::new(to_world);
+        let mesh = RoofMesh::new(contours, to_world);
         let (tops, paths) = (vec![], HashMap::new());
         let mut roof = VoronoiRoof { edges, reflex, fa, fs, mesh, cells, half_edges, vertices, tops, paths };
         roof.place_vertices();
@@ -244,7 +265,7 @@ impl VoronoiRoof {
         let floor: Vec<Vec<usize>> =
             contours.iter().map(|c| c.iter().map(|p| roof.mesh.vertex(*p, 0.0)).collect()).collect();
         roof.mesh.fill(&floor, false);
-        Ok(roof.mesh.build())
+        Ok(roof.mesh.build(false))
     }
 
     fn ring(&self, first: usize) -> Vec<usize> {
@@ -476,12 +497,12 @@ fn drop_spikes(c: &mut Vec<Vec2>) {
     }
 }
 
-/// The outline on a grid of 2^(bits + 1) steps across its largest coordinate, and the steps in 1.
-fn grid_contours(section: &Section, bits: i32) -> (Contours, f64) {
+/// The outline on a grid of 2^30 steps across its largest coordinate, and the steps in 1.
+fn grid_contours(section: &Section) -> (Contours, f64) {
     let polygons = section.polygons();
     let extent = polygons.iter().flatten().fold(0.0, |e, p| larger(larger(e, p.x.abs()), p.y.abs()));
     let exponent = (extent.to_bits() >> 52) as i32 - 1023;
-    let to_grid = 2f64.powi(bits - exponent);
+    let to_grid = 2f64.powi(29 - exponent);
     if extent == 0.0 || !extent.is_finite() || !to_grid.is_finite() {
         return (vec![], 1.0);
     }
@@ -559,7 +580,7 @@ fn part_at_touching_corners(contours: Contours) -> Contours {
 
 /// Joins what touches: a union can leave parts of the outline a hairline apart. A corner close to
 /// another moves there, an edge close to a corner goes through it, and then all is united.
-fn weld_contours(mut contours: Contours) -> Contours {
+fn weld_once(mut contours: Contours) -> Contours {
     const WELD: f64 = 1024.0;
     let mut seen: HashMap<(i64, i64), Vec<Vec2>> = HashMap::new();
     let mut corners = vec![];
@@ -636,39 +657,67 @@ fn canonical(contours: &Contours) -> Contours {
     out
 }
 
-fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
-    let mut last = Ok(Solid::default());
-    // The diagram sometimes comes out wrong where many edges are almost as near as each other. On a
-    // coarser grid the outline is another one, so that is tried next.
-    for bits in (25..=29).rev() {
-        let (mut contours, to_grid) = grid_contours(section, bits);
-        // Edges that cross or overlap are too much for the diagram.
-        let mut welded = weld_contours(contours.clone());
-        // Nor may an edge run through the end of another: a corner where the outline touches itself
-        // stays on both sides.
-        let touching = touching_corners(&welded);
-        welded.iter_mut().for_each(|c| drop_straight_corners(c, &touching));
-        if canonical(&welded) != canonical(&contours) {
+/// Welded until nothing moves: the union's crossings are new corners, and may be as close to others.
+/// (Seldom, a corner comes and goes for ever.)
+fn weld_contours(mut contours: Contours) -> Contours {
+    for pass in 0..4 {
+        let welded = weld_once(contours.clone());
+        let same = canonical(&welded) == canonical(&contours);
+        if !same || pass == 0 {
             contours = welded;
         }
-        if contours.is_empty() {
-            return Ok(Solid::default());
-        }
-        last = VoronoiRoof::build(&contours, 1.0 / to_grid, larger(fa, 0.01), larger(fs, 0.01));
-        if last.as_ref().is_ok_and(|body| body.status() == MeshError::NoError && !body.is_empty()) {
+        if same {
             break;
         }
     }
-    last.map_err(|e| e.to_string())
+    contours
 }
-fn straight_roof(section: &Section) -> Result<Solid, String> {
-    let (contours, to_grid) = grid_contours(section, 29);
-    let mut contours = weld_contours(contours);
-    contours.iter_mut().for_each(|c| drop_straight_corners(c, &HashSet::new()));
+
+/// The roof that `build` makes from an outline on the grid and the size of the grid's steps.
+///
+/// Both methods sometimes lose their way where much almost coincides, or where edges are a hair off one
+/// line. Turned, the outline is rounded in another way and swept in another order, so that is tried next.
+fn roof_over(section: &Section, voronoi: bool, build: impl Fn(&Contours, f64) -> Result<Solid, String>) -> Result<Solid, String> {
+    let (mut contours, to_grid) = grid_contours(section);
+    // Edges that cross or overlap are too much for the diagram. Nor may an edge run through the end of
+    // another: a corner where the outline touches itself stays on both sides.
+    let drop_straight = |outline: &mut Contours| {
+        let keep = if voronoi { touching_corners(outline) } else { HashSet::new() };
+        outline.iter_mut().for_each(|c| drop_straight_corners(c, &keep));
+    };
+    let mut welded = weld_contours(contours.clone());
+    drop_straight(&mut welded);
+    if !voronoi || canonical(&welded) != canonical(&contours) {
+        contours = welded;
+    }
     if contours.is_empty() {
         return Ok(Solid::default());
     }
-    StraightSkeleton::new(&contours, 1.0 / to_grid).build().map_err(str::to_string)
+    let mut body = build(&contours, 1.0 / to_grid)?;
+    for degrees in (37..360).step_by(37).map(f64::from) {
+        if !body.is_empty() {
+            break;
+        }
+        // A little smaller, so that it stays on the grid.
+        const SHRINK: f64 = 0.7;
+        let (y, x) = degrees.to_radians().sin_cos();
+        let (x, y) = (x * SHRINK, y * SHRINK);
+        let mut turned = contours.clone();
+        for p in turned.iter_mut().flatten() {
+            *p = Vec2::new((p.x * x - p.y * y).round(), (p.x * y + p.y * x).round());
+        }
+        drop_straight(&mut turned);
+        body = build(&turned, 1.0 / SHRINK / to_grid)?.rotate(0.0, 0.0, -degrees).into();
+    }
+    Ok(body)
+}
+fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
+    roof_over(section, true, |c, to_world| {
+        Ok(VoronoiRoof::build(c, to_world, larger(fa, 0.01), larger(fs, 0.01)).unwrap_or_default())
+    })
+}
+fn straight_roof(section: &Section) -> Result<Solid, String> {
+    roof_over(section, false, |c, to_world| StraightSkeleton::new(c, to_world).build().map_err(str::to_string))
 }
 
 // --- the builtin ---
@@ -721,6 +770,8 @@ pub fn generate_roof(
     };
     let body = body.map_err(|e| ev.error(&format!("roof: {e}"), node))?;
     if body.is_empty() {
+        let text = "roof: no roof could be made over this outline, so nothing is drawn; parts of it may be too thin, too close together or too far from the origin";
+        ev.warn(text, Some(&node.position));
         return Ok(vec![]);
     }
     Ok(vec![ev.tag_generated(body, node, param(params, "color"))])
@@ -735,7 +786,7 @@ mod tests {
     }
     #[test]
     fn a_loop_that_names_its_start_twice_is_filled_once() {
-        let mut mesh = RoofMesh::new(1.0);
+        let mut mesh = RoofMesh::new(&vec![], 1.0);
         let l: Vec<usize> = at(&[(0., 0.), (1., 0.), (0., 1.)]).into_iter().map(|p| mesh.vertex(p, 0.0)).collect();
         mesh.fill(&[vec![l[0], l[1]]], true); // no area
         assert!(mesh.triangles.is_empty());
@@ -754,12 +805,13 @@ mod tests {
     #[test]
     fn an_outline_of_nothing_has_no_grid_and_no_roof() {
         let flat = |c: &[(f64, f64)]| Section::raw(vec![at(c)]);
-        assert_eq!(grid_contours(&flat(&[(0., 0.)]), 4), (vec![], 1.0));
+        assert_eq!(grid_contours(&flat(&[(0., 0.)])), (vec![], 1.0));
         // One that ends where it starts, and one that is only a line.
         let closed = flat(&[(0., 0.), (1., 0.), (1., 1.), (0., 0.)]);
-        assert_eq!(grid_contours(&closed, 4).0, [at(&[(0., 0.), (16., 0.), (16., 16.)])]);
+        let one = 2f64.powi(29);
+        assert_eq!(grid_contours(&closed).0, [at(&[(0., 0.), (one, 0.), (one, one)])]);
         let line = flat(&[(0., 0.), (1., 0.)]);
-        assert!(grid_contours(&line, 4).0.is_empty());
+        assert!(grid_contours(&line).0.is_empty());
         assert!(voronoi_roof(&line, 12.0, 2.0).unwrap().is_empty());
         assert!(straight_roof(&line).unwrap().is_empty());
     }
