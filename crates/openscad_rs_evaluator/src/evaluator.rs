@@ -585,7 +585,6 @@ impl Evaluator {
         })
     }
     pub fn eval_assignment(&mut self, node: &NodeRef, ctx: &EvalContext) -> EvalResult<()> {
-        self.warn_overwritten(node, ctx);
         let v = self.eval_expr(&node.as_::<Assignment>().expr, ctx)?;
         self.assign(node, v, ctx);
         Ok(())
@@ -598,17 +597,6 @@ impl Evaluator {
             return;
         }
         ctx.let_.set(name, v);
-        ctx.dyn_positions.set(name, node.clone());
-    }
-    pub(crate) fn warn_overwritten(&mut self, node: &NodeRef, ctx: &EvalContext) {
-        let name = &node.as_::<Assignment>().name.name;
-        if name.starts_with('$') {
-            return;
-        }
-        if let Some(first) = ctx.dyn_positions.find(name) {
-            let text = format!("\"{name}\" was assigned on line {} but was overwritten", first.position.line);
-            self.warn(&text, Some(&node.position));
-        }
     }
 
     // --- names ---

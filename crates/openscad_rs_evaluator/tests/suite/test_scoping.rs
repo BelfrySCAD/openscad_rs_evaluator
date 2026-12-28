@@ -260,3 +260,25 @@ fn Scoping__AReferenceReadsTheVariablesAroundItsDeclaration() {
         );
     }
 }
+
+/// As every other block is. What is expected is OpenSCAD's, here and below.
+#[test]
+fn Scoping__ABlockUnderEchoAssertOrLetIsItsOwnScope() {
+    expect_prints("a = 1; echo(\"x\") { a = 2; echo(a); } echo(a);", &["ECHO: \"x\"", "ECHO: 2", "ECHO: 1"]);
+    expect_prints("a = 1; assert(a == 1) { a = 2; echo(a); } echo(a);", &["ECHO: 2", "ECHO: 1"]);
+    expect_prints("a = 1; let(a = 3) { a = a + 1; echo(a); } echo(a);", &["ECHO: 4", "ECHO: 1"]);
+    expect_prints(
+        "a = 1; echo(\"x\") assert(true) { a = a + 5; echo(a); } echo(a);",
+        &["ECHO: \"x\"", "ECHO: 6", "ECHO: 1"],
+    );
+    expect_prints("$x = 1; module s() echo($x); assert(true) { $x = 2; s(); } s();", &["ECHO: 2", "ECHO: 1"]);
+    // A function of the module reads the module's variable, not the block's.
+    expect_prints(
+        "module m() { a = 1; function f() = a; assert(true) { a = 2; echo(a, f()); } echo(a, f()); } m();",
+        &["ECHO: 2, 1", "ECHO: 1, 1"],
+    );
+    expect_prints(
+        "module w() { a = 9; assert(true) { a = 7; children(); echo(a); } echo(a); } a = 1; w() echo(a);",
+        &["ECHO: 1", "ECHO: 7", "ECHO: 9"],
+    );
+}

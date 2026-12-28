@@ -202,12 +202,11 @@ fn Corners__ASettingOfTheHostIsFoundByItsName() {
     assert!(e.said("Ignoring unknown variable \"$other\""));
 }
 #[test]
-fn Corners__ASecondRunInTheSameContextOverwritesTheFirst() {
+fn Corners__ASecondRunInTheSameContextIsNoReassignment() {
     let mut e = prepare("a = 1;\n", EvalOptions::default());
     e.ev.resolve_tree(&e.ast, &e.ctx).unwrap();
-    assert_eq!(e.messages(), [""; 0]);
     e.ev.resolve_tree(&e.ast, &e.ctx).unwrap();
-    assert!(e.last_message().contains("\"a\" was assigned on line 1 but was overwritten"));
+    assert_eq!(e.messages(), [""; 0]);
 }
 #[test]
 fn Corners__OperatorsCanBeAppliedToValues() {

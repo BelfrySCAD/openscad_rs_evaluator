@@ -43,13 +43,11 @@ fn EvalContextChildCtx__CopiesLetBreakingAliasingWithParent() {
 }
 
 #[test]
-fn EvalContextChildCtx__ResetsDynPositionsButStillCopiesDyn() {
+fn EvalContextChildCtx__StillCopiesDyn() {
     let ast = parse_src("x = 1;");
     let scope = build_scopes(&ast);
     let ctx = EvalContext::make_root(&scope);
-    ctx.dyn_positions.set("a", ast[0].clone()); // placeholder entry; only presence/absence matters here
     let child = ctx.child_ctx(CtxOverrides::default());
-    assert!(child.dyn_positions.items().is_empty()); // fresh -- the reference's asymmetric child_ctx(CtxOverrides::default()) rule
     assert_double_eq!(child.dyn_.find("$fn").unwrap().as_num().unwrap(), 0.0); // dyn itself still copied
 }
 

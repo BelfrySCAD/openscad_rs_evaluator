@@ -235,11 +235,7 @@ fn apply_defaults(ev: &mut Evaluator, f: &mut VmFrame, caller: &EvalContext, run
     for (i, p) in chunk.params.iter().enumerate().filter(|(i, _)| !bound[*i]) {
         let mut v = Value::Undef;
         if !chunk.default_code[i].is_empty() {
-            let ctx = EvalContext {
-                dyn_: caller.dyn_.clone(),
-                dyn_positions: caller.dyn_positions.clone(),
-                ..f.ctx().clone()
-            };
+            let ctx = EvalContext { dyn_: caller.dyn_.clone(), ..f.ctx().clone() };
             let mut d = new_frame(ev, &chunk, ctx);
             d.code = Some(i);
             d.slots.clone_from(&f.slots);
@@ -714,7 +710,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             if let Some(stmt) = &site.statement {
                 let children = &stmt.as_::<ModularArgs>().children;
                 if !children.is_empty() {
-                    ev.eval_children(children, f.ctx())?;
+                    // A block of its own.
+                    ev.eval_children(children, &f.ctx().child_ctx(CtxOverrides::default()))?;
                 }
             }
         }
@@ -899,7 +896,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::StoreModuleVar => {
             let v = f.pop();
             let node = ins.pos.as_ref().expect("the assignment");
-            ev.warn_overwritten(node, f.ctx());
             ev.assign(node, v, f.ctx());
         }
         Op::AssertPass => {
@@ -908,7 +904,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             if site.is_statement {
                 let children = &site.node.as_::<ModularArgs>().children;
                 if !children.is_empty() {
-                    ev.eval_children(children, f.ctx())?;
+                    // A block of its own.
+                    ev.eval_children(children, &f.ctx().child_ctx(CtxOverrides::default()))?;
                 }
             }
         }
