@@ -114,6 +114,16 @@ impl Evaluator {
     }
 
     pub(crate) fn generate_nodes(&mut self, tree: &[CsgRef]) -> EvalResult<()> {
+        // A debugger that pauses during this asks for the partial tree, which is empty then.
+        if self.cache.is_some() && !tree.is_empty() {
+            self.preorder_nodes.clear();
+            let mut stack: Vec<&CsgRef> = tree.iter().rev().collect();
+            while let Some(n) = stack.pop() {
+                n.preorder.set(Some(self.preorder_nodes.len() as u32));
+                self.preorder_nodes.push(n.clone());
+                stack.extend(n.children.iter().rev());
+            }
+        }
         let saved_hull = self.inside_hull;
         let r = tree.iter().try_for_each(|top| self.generate_node(top));
         self.inside_hull = saved_hull;
@@ -147,7 +157,7 @@ impl Evaluator {
                 self.report_cached_profiles(n);
             }
             let mut bodies = hit.bodies;
-            if let Some(node) = n.node.as_ref().filter(|_| !self.measuring) {
+            if let Some(node) = n.node.as_ref().filter(|_| !self.measuring()) {
                 let producer = self.cache_producer.get(key).cloned();
                 self.restamp_cached_ids(&mut bodies, n, node, producer.as_ref(), &hit.attribution);
             }
@@ -189,7 +199,7 @@ impl Evaluator {
                 self.warn(&text, Some(&node.position));
                 bodies.clear();
             }
-            if !self.measuring {
+            if !self.measuring() {
                 self.tag_sections(&mut bodies, node, n.call_chain);
             }
             self.generate_warn_entry = saved_entry;
@@ -211,7 +221,7 @@ impl Evaluator {
             let attribution = self.mint_log[f.mint_start..].iter().filter_map(place).collect();
             let bodies = n.bodies.borrow().clone();
             cache.put(key, CachedSubtree { bodies, warnings, attribution });
-            if let Some(node) = n.node.as_ref().filter(|_| !self.measuring) {
+            if let Some(node) = &n.node {
                 self.cache_producer.insert(key.clone(), node.clone());
             }
         }
@@ -286,13 +296,6 @@ impl Evaluator {
     pub fn generate_tree(&mut self, tree: &[CsgRef]) -> EvalResult<Vec<ColoredBody>> {
         if let Some(cache) = &self.cache {
             cache.begin_render();
-            self.preorder_nodes.clear();
-            let mut stack: Vec<&CsgRef> = tree.iter().rev().collect();
-            while let Some(n) = stack.pop() {
-                n.preorder.set(Some(self.preorder_nodes.len() as u32));
-                self.preorder_nodes.push(n.clone());
-                stack.extend(n.children.iter().rev());
-            }
         }
         self.generate_nodes(tree)?;
         self.apply_dimension_rule(tree, DimRule::Group, true);
@@ -391,7 +394,7 @@ impl Evaluator {
         }
     }
     pub(crate) fn note_minted(&mut self, id: u32, minter: Option<&CsgRef>) {
-        if let Some(minter) = minter.filter(|_| self.cache.is_some() && !self.measuring) {
+        if let Some(minter) = minter.filter(|_| self.cache.is_some()) {
             self.mint_log.push((id, minter.clone()));
             self.id_to_minter.insert(id, minter.clone());
         }
@@ -416,7 +419,7 @@ impl Evaluator {
     /// A new solid made by `node`.
     pub fn tag_generated(&mut self, body: Solid, node: &NodeRef, color: &Value) -> ColoredBody {
         let color = value_to_color(color);
-        if !self.measuring {
+        if !self.measuring() {
             for id in body.get_mesh_gl(-1).run_original_id {
                 self.tag_id(id, node, color, self.generate_call_chain);
             }
@@ -429,7 +432,7 @@ impl Evaluator {
         let id = reserve_id();
         mesh.run_original_id = vec![id];
         mesh.run_index = vec![0, mesh.tri_verts.len() as u32];
-        if !self.measuring {
+        if !self.measuring() {
             self.tag_id(id, node, color, self.generate_call_chain);
         }
         ColoredBody { color, raw_mesh: Some(Arc::new(mesh)), ..ColoredBody::solid(Solid::default()) }
