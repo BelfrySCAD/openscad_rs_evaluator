@@ -83,35 +83,30 @@ fn children_index_call(origin: &NodeRef, index: usize) -> NodeRef {
 impl Evaluator {
     // --- binding ---
 
-    /// Which parameter each value goes to, with OpenSCAD's warnings.
+    /// Which parameter the next value goes to, if any, and OpenSCAD's warning about it.
     fn bind_one(
-        &mut self,
         params: &[Typed<ParameterDeclaration>],
         state: &mut Binding,
         name: Option<&SharedString>,
-        pos: Option<&Position>,
-    ) -> Option<SharedString> {
+    ) -> (Option<SharedString>, Option<String>) {
         if let Some(name) = name {
             let w = state.tracker.named(name, declares_param(params, name));
-            self.warn_named_arg(w, name, pos);
-            return Some(name.clone());
+            return (Some(name.clone()), w.message(name));
         }
         while state.next < params.len() && state.bound.has(&params[state.next].name.name) {
             state.next += 1;
         }
         let to = params.get(state.next).map(|p| p.name.name.clone());
         state.next += 1;
-        match &to {
-            Some(p) => state.tracker.positional(p),
-            None if !state.warned_extra => {
-                self.warn(TOO_MANY_POSITIONAL, pos);
-                state.warned_extra = true;
-            }
-            None => {}
+        if let Some(p) = &to {
+            state.tracker.positional(p);
+            return (to, None);
         }
-        to
+        let first = !std::mem::replace(&mut state.warned_extra, true);
+        (None, first.then(|| TOO_MANY_POSITIONAL.into()))
     }
-    /// The arguments of a call, evaluated and bound. One too many is not evaluated.
+    /// The arguments of a call, evaluated and bound. All are evaluated, even one too many, before
+    /// any is warned about.
     pub fn bind_args(
         &mut self,
         params: &[Typed<ParameterDeclaration>],
@@ -119,11 +114,17 @@ impl Evaluator {
         ctx: &EvalContext,
     ) -> EvalResult<BoundArgs> {
         let mut state = Binding::default();
+        let mut warnings = vec![];
         for a in arguments {
-            if let Some(name) = self.bind_one(params, &mut state, arg_name(a), Some(&a.position)) {
-                let v = self.eval_expr(arg_expr(a), ctx)?;
+            let (to, warning) = Self::bind_one(params, &mut state, arg_name(a));
+            warnings.extend(warning.map(|w| (w, a)));
+            let v = self.eval_expr(arg_expr(a), ctx)?;
+            if let Some(name) = to {
                 state.bound.set(&name, v);
             }
+        }
+        for (w, a) in warnings {
+            self.warn(&w, Some(&a.position));
         }
         Ok(state.bound)
     }
@@ -135,7 +136,11 @@ impl Evaluator {
     ) -> BoundArgs {
         let mut state = Binding::default();
         for (name, v) in args {
-            if let Some(name) = self.bind_one(params, &mut state, name.as_ref(), pos) {
+            let (to, warning) = Self::bind_one(params, &mut state, name.as_ref());
+            if let Some(w) = warning {
+                self.warn(&w, pos);
+            }
+            if let Some(name) = to {
                 state.bound.set(&name, v);
             }
         }

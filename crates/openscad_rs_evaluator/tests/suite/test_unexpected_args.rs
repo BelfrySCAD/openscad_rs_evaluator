@@ -225,3 +225,35 @@ fn UnexpectedArgs__TheLastRepeatedValueWins() {
     echoes.retain(|m| m.starts_with("ECHO: "));
     assert_eq!(echoes, ["ECHO: 2", "ECHO: 30", "ECHO: true"]);
 }
+
+// Every argument is evaluated, a surplus or unknown one too, and all of them
+// before the call complains about any -- a builtin module's as well.
+#[test]
+fn UnexpectedArgs__EveryArgumentIsEvaluatedBeforeTheWarnings() {
+    let lines = |code: &str| -> Vec<String> {
+        echoes(code).iter().map(|m| m.split(" in file ").next().unwrap().into()).collect()
+    };
+    let many = "WARNING: Too many unnamed arguments supplied";
+    let unknown = "WARNING: variable \"zz\" not specified as parameter";
+    let no_variable = "WARNING: Ignoring unknown variable \"nope\"";
+    assert_eq!(
+        lines("module m(a) echo(a); m(1, 2, echo(\"late\") 3, nope, zz = echo(\"named\") 4);"),
+        ["ECHO: \"late\"", no_variable, "ECHO: \"named\"", many, unknown, "ECHO: 1"]
+    );
+    assert_eq!(
+        lines("module m(a) echo(a); m(1, 2, a = echo(\"last\") 5);"),
+        ["ECHO: \"last\"", many, "WARNING: argument \"a\" overrides positional argument", "ECHO: 5"]
+    );
+    assert_eq!(lines("v = module(a) { echo(a); }; v(1, echo(\"late\") 2);"), ["ECHO: \"late\"", many, "ECHO: 1"]);
+    for call in [
+        "cube(1, true, ",
+        "translate([1, 0, 0], ",
+        "color(\"red\", 1, ",
+        "union(",
+        "hull(",
+        "linear_extrude(1, [0, 0, 1], 1, false, 0, 1, 1, 1, 1, ",
+    ] {
+        let code = format!("{call}echo(\"late\") 3, zz = nope) square(1);");
+        assert_eq!(lines(&code), ["ECHO: \"late\"", no_variable, many, unknown], "{call}");
+    }
+}

@@ -51,9 +51,8 @@ impl Evaluator {
         }
         self.echo_line(&text);
     }
-    pub(crate) fn warn_unexpected_builtin_args(&mut self, node: &NodeRef) {
-        let Some(call) = Call::try_new(node) else { return };
-        let Some(declared) = builtin_param_names(&self.call_name(&call)) else { return };
+    pub(crate) fn warn_unexpected_builtin_args(&mut self, call: &Call) {
+        let Some(declared) = builtin_param_names(&self.call_name(call)) else { return };
         self.warn_unexpected_args(declared, &call.arguments, builtin_positional_params(&call.name.name));
     }
 
@@ -68,7 +67,6 @@ impl Evaluator {
         let rands_before = self.rands_calls;
         let profiled = name == "profile_time";
         self.tree_stack.push(vec![]);
-        self.warn_unexpected_builtin_args(node);
         let start = Instant::now();
         let params = f(self, call, ctx);
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;

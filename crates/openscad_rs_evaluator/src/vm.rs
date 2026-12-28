@@ -765,7 +765,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let node = &chunk.native_statements[a];
             let ctx = at_statement(f.ctx(), node);
             ev.check_debug(node, &ctx, false, false, false)?;
-            ev.warn_unexpected_builtin_args(node);
             let rands_before = ev.rands_calls;
             let (args, inner) = resolve_call_args(ev, &Call::new(node.clone()), &ctx)?;
             if let Some(forward) = ev.prepare_children(&args, &inner, Some(&node.position))? {
@@ -780,7 +779,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::PushBuiltinWrap => {
             let site = &chunk.wraps[a];
             let rands_before = ev.rands_calls;
-            ev.warn_unexpected_builtin_args(&site.node);
             let (params, inner) = wrap_params(ev, f, site)?;
             f.ctx_chain.extend(inner);
             ev.tree_stack.push(vec![]);
@@ -806,7 +804,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let site = &chunk.csg_wraps[a];
             let rands_before = ev.rands_calls;
             if site.has_args {
-                ev.warn_unexpected_builtin_args(&site.node);
                 let inner = resolve_call_args(ev, &Call::new(site.node.clone()), f.ctx())?.1;
                 f.ctx_chain.push(inner);
             }
