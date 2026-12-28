@@ -107,7 +107,7 @@ fn tet_overlaps_tri(q: &[Vec3; 4], t: &Tri) -> bool {
             pts.iter().map(|p| dot(axis, *p)).fold((1e300f64, -1e300f64), |(lo, hi), d| (lo.min(d), hi.max(d)))
         };
         let ((a0, a1), (b0, b1)) = (span(q), span(t));
-        dot(axis, axis) >= 1e-30 && (a1 < b0 || b1 < a0)
+        a1 < b0 || b1 < a0
     };
     let faces = [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]];
     let edges = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
@@ -567,16 +567,18 @@ pub fn resolve_alpha_wrap(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) ->
     Ok(CsgParams::from([("alpha", args.get(0, "alpha")), ("offset", args.get(1, "offset")), ("points", points)]))
 }
 
-/// The default `alpha` for an input of this size.
-fn default_alpha(oracle: &Oracle, cloud: &[Vec3], size: f64) -> f64 {
-    let alpha = DEFAULT_ALPHA * size;
-    let mut gaps: Vec<f64> = cloud.iter().map(|p| oracle.nearest_other(*p)).filter(|r| *r < 1e299).collect();
-    if cloud.len() < 2 || gaps.is_empty() {
-        return alpha;
+/// The default `alpha`, if there is a size to work it out from.
+fn default_alpha(oracle: &Oracle, cloud: &[Vec3], offset: Option<f64>) -> Option<f64> {
+    let size = length(oracle.nodes[0].hi - oracle.nodes[0].lo);
+    // The offset is the size of an input that has next to none itself.
+    let alpha = DEFAULT_ALPHA * size.max(offset.unwrap_or(0.0));
+    if cloud.is_empty() || size == 0.0 {
+        return (alpha > 0.0).then_some(alpha);
     }
+    let mut gaps: Vec<f64> = cloud.iter().map(|p| oracle.nearest_other(*p)).collect();
     let half = gaps.len() / 2;
     let (_, median, _) = gaps.select_nth_unstable_by(half, f64::total_cmp);
-    alpha.max(CLOUD_ALPHA * *median)
+    Some(alpha.max(CLOUD_ALPHA * *median))
 }
 
 pub fn generate_alpha_wrap(
@@ -626,18 +628,37 @@ pub fn generate_alpha_wrap(
         return Ok(out);
     }
 
-    let oracle = Oracle::new(tris);
-    let (lo, hi) = (oracle.nodes[0].lo, oracle.nodes[0].hi);
-    let mut number = |name: &str, default: f64| match param(params, name) {
-        Value::Undef => Some(default),
-        Value::Num(n) if *n > 0.0 && n.is_finite() => Some(*n),
+    let mut given = |name: &str| match param(params, name) {
+        Value::Undef => Some(None),
+        Value::Num(n) if *n > 0.0 && n.is_finite() => Some(Some(*n)),
         _ => {
             ev.warn(&format!("alpha_wrap: {name} must be a positive number"), pos);
             None
         }
     };
-    let Some(alpha) = number("alpha", default_alpha(&oracle, &cloud, length(hi - lo))) else { return Ok(bodies) };
-    let Some(offset) = number("offset", DEFAULT_OFFSET * alpha) else { return Ok(bodies) };
+    let Some(alpha) = given("alpha") else { return Ok(bodies) };
+    let Some(offset) = given("offset") else { return Ok(bodies) };
+
+    // Worked in a unit just above the largest number there is, so that powers of it neither overflow nor
+    // vanish; a power of two, so that nothing is rounded.
+    let numbers = tris.iter().flatten().flat_map(|p| [p.x, p.y, p.z]).chain(alpha).chain(offset);
+    let largest = numbers.fold(0.0, |l: f64, n| l.max(n.abs()));
+    if largest.is_infinite() {
+        ev.warn("alpha_wrap: the children are too large to wrap", pos);
+        return Ok(bodies);
+    }
+    let unit = 2f64.powi(((largest.to_bits() >> 52) as i32 - 1022).clamp(-1000, 1000));
+    let tris: Vec<Tri> = tris.iter().map(|t| t.map(|p| p * (1.0 / unit))).collect();
+    let cloud: Vec<Vec3> = cloud.iter().map(|p| *p * (1.0 / unit)).collect();
+    let (alpha, offset) = (alpha.map(|a| a / unit), offset.map(|o| o / unit));
+
+    let oracle = Oracle::new(tris);
+    let Some(alpha) = alpha.or_else(|| default_alpha(&oracle, &cloud, offset)) else {
+        let why = "the input has no size to work alpha out from, so alpha or offset must be given";
+        ev.warn(&format!("alpha_wrap: {why}"), pos);
+        return Ok(bodies);
+    };
+    let offset = offset.unwrap_or(DEFAULT_OFFSET * alpha);
 
     let mut wrap = Wrapper {
         oracle: &oracle,
@@ -654,11 +675,17 @@ pub fn generate_alpha_wrap(
         ev.warn(&format!("alpha_wrap: stopped after {MAX_POINTS} points; alpha is too small for this model"), pos);
         return Ok(bodies);
     }
-    let mut body = Solid::from_mesh64(&wrap.skin());
+    let mut skin = wrap.skin();
+    skin.vert_properties.iter_mut().for_each(|c| *c *= unit);
+    let mut body = Solid::from_mesh64(&skin);
     if body.status() != MeshError::NoError {
         ev.warn("alpha_wrap: the skin is not manifold", pos);
     } else {
-        body = body.simplify(MERGE * offset).into();
+        body = body.simplify(MERGE * (offset * unit)).into();
+        // Manifold merges what is within its own precision.
+        if body.is_empty() {
+            ev.warn("alpha_wrap: alpha or offset is too small or too large: the skin is lost to rounding", pos);
+        }
     }
     let skin = ev.tag_generated(body, node, &Value::Undef);
     out.insert(0, ColoredBody { color: color.flatten(), ..skin });

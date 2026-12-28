@@ -233,6 +233,31 @@ fn AlphaWrap__ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs() {
 }
 
 #[test]
+fn AlphaWrap__PointsInOnePlaceMakeABallOfTheOffset() {
+    // They have no size to work the default alpha out from; the offset has.
+    for cloud in ["[[1,2,3]]", "[[1,2,3],[1,2,3],[1,2,3.000001]]"] {
+        let e = eval_src(&format!("alpha_wrap(offset=1, points={cloud});"));
+        assert_eq!(e.bodies.len(), 1, "{cloud}");
+        let ball = sole_body(&e);
+        assert_eq!(ball.decompose().len(), 1, "{cloud}");
+        assert!(ball.volume() < 4.0 * PI / 3.0 + 1e-5, "{cloud}");
+        assert!(ball.volume() > 4.1, "{cloud}");
+    }
+}
+
+#[test]
+fn AlphaWrap__PointsInOnePlaceNeedAnAlphaOrAnOffset() {
+    for cloud in ["[[1,2,3]]", "[[1,2,3],[1,2,3]]", "[[0,0,0]]"] {
+        let call = format!("alpha_wrap(points={cloud});");
+        let w = warnings_for(&call);
+        assert_eq!(w.len(), 1, "{call}");
+        assert!(w[0].contains("alpha or offset must be given"), "{}", w[0]);
+        assert!(eval_src(&call).bodies.is_empty(), "{call}");
+    }
+    assert!(!eval_src("alpha_wrap(1, points=[[1,2,3],[1,2,3]]);").bodies.is_empty());
+}
+
+#[test]
 fn AlphaWrap__FarApartPointsWithASmallOffsetAreBothWrapped() {
     // The box round them was moved by up to a millionth of their distance,
     // which left the first point outside it.
@@ -245,4 +270,36 @@ fn AlphaWrap__FarApartPointsWithASmallOffsetAreBothWrapped() {
         assert_near!(least, 1e-4, 1e-6);
         assert_near!(most, 1e-4, 1e-6);
     }
+}
+
+#[test]
+fn AlphaWrap__TheSameWrapAtAnySize() {
+    // Powers of two, so that nothing but the size differs.
+    let shape = "alpha_wrap(points=S*[[0,0,0],[4,1,0],[1,5,1],[2,2,6],[5,5,5]]);";
+    let at1 = eval_src(&format!("S=1; {shape}"));
+    assert!(sole_body(&at1).volume() > 10.0);
+    for n in [-60, -40, 40, 200] {
+        let e = eval_src(&format!("S=pow(2,{n}); {shape}"));
+        assert_eq!(e.bodies.len(), 1, "{n}");
+        assert_near!(sole_body(&e).volume() * 2f64.powi(-3 * n), sole_body(&at1).volume(), 1e-9);
+        assert_eq!(sole_body(&e).num_tri(), sole_body(&at1).num_tri(), "{n}");
+    }
+}
+
+#[test]
+fn AlphaWrap__ASkinTooLargeForADoubleWarns() {
+    let w = warnings_for("alpha_wrap(1e307, 1e307, points=[[1.79e308,0,0]]);");
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("alpha_wrap: the skin is not manifold"), "{}", w[0]);
+    // Its volume is, here.
+    let v = warnings_for("alpha_wrap(1e200) cube(1);");
+    assert_eq!(v.len(), 1);
+    assert!(v[0].contains("too small or too large"), "{}", v[0]);
+}
+
+#[test]
+fn AlphaWrap__ChildrenTooLargeForAFloatWarn() {
+    let w = warnings_for("alpha_wrap() cube(1e60);");
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("too large to wrap"), "{}", w[0]);
 }
