@@ -388,7 +388,7 @@ fn may_call_out(op: Op) -> bool {
     use Op::*;
     !matches!(
         op,
-        PushConst | PushBool | LoadLocal | StoreLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
+        PushConst | PushBool | LoadLocal | StoreLocal | StoreLetLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
             | BuildList | AccumOpen | AccumAppendOne | AccumAppendEach | AccumClose | AccumMergeEach | IterNext
             | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | BindReference | OpenExprScope
             | CloseExprScope | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
@@ -640,7 +640,21 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let (y, x) = (f.pop(), f.pop());
             f.stack.push(ev.apply_binary(kind, &x, &y, pos)?);
         }
-        Op::OpenLocalScope => f.slots[a..a + ins.b as usize].fill(Value::Undef),
+        Op::OpenLocalScope => {
+            f.slots[a..a + ins.b as usize].fill(Value::Undef);
+            if ins.c > 0 {
+                let let_ = f.ctx().let_.open_child(false);
+                for (name, slot) in &chunk.late_lets[ins.c as usize - 1].outer {
+                    let_.set(name, f.slots[*slot].clone());
+                }
+                let inner = EvalContext { let_, ..f.ctx().clone() };
+                f.ctx_chain.push(inner);
+            }
+        }
+        Op::StoreLetLocal => {
+            f.slots[a] = f.pop();
+            f.ctx().let_.set(&chunk.names[ins.b as usize], f.slots[a].clone());
+        }
         Op::BuildList => {
             let items = f.stack.split_off(f.stack.len() - a);
             f.stack.push(Value::list(items));

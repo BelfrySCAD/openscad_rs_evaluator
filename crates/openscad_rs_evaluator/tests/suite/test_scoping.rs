@@ -137,7 +137,9 @@ fn Scoping__IndexedChildrenSeeTheirBlocksAssignments() {
 /// What the script prints, message by message. OpenSCAD's answers, where it can say.
 #[track_caller]
 fn expect_prints(src: &str, expected: &[&str]) {
-    assert_eq!(evaluate_src(src).messages(), expected, "{src}");
+    let said = evaluate_src(src).messages();
+    let said: Vec<&str> = said.iter().map(|m| m.split("\nTRACE").next().unwrap()).collect();
+    assert_eq!(said, expected, "{src}");
 }
 
 /// The let is in the slots of the module's frame, which are told by the module's declaration.
@@ -280,5 +282,125 @@ fn Scoping__ABlockUnderEchoAssertOrLetIsItsOwnScope() {
     expect_prints(
         "module w() { a = 9; assert(true) { a = 7; children(); echo(a); } echo(a); } a = 1; w() echo(a);",
         &["ECHO: 1", "ECHO: 7", "ECHO: 9"],
+    );
+}
+
+/// The name is unknown, or the file's variable of that name.
+#[test]
+fn Scoping__ANestedFunctionDoesNotSeeAVariableAssignedLater() {
+    let unknown = "WARNING: Ignoring unknown variable \"v\" in file <string>, line 1";
+    expect_prints("module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m();", &[unknown, "ECHO: undef, 3"]);
+    expect_prints("v = 9; module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m();", &["ECHO: 9, 3"]);
+    expect_prints("module m(v = 5) { a = f(); v = 3; function f() = v; echo(a, f()); } m();", &["ECHO: 5, 3"]);
+    expect_prints(
+        "module o() { v = 7; module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m(); } o();",
+        &["ECHO: 7, 3"],
+    );
+    expect_prints("module m() { a = f(); v = 3; function f(x = v) = x; echo(a, f()); } m();", &[unknown, "ECHO: undef, 3"]);
+    expect_prints("module m() { a = f(); v = 3; function f() = is_undef(v); echo(a, f()); } m();", &["ECHO: true, false"]);
+    expect_prints("module m() { f = function() v; a = f(); v = 3; echo(a, f()); } m();", &[unknown, "ECHO: undef, 3"]);
+    expect_prints(
+        "module m() { a = f(); v = function() 5; function f() = v(); echo(a, f()); } m();",
+        &["WARNING: Ignoring unknown function 'v' in file <string>, line 1", "ECHO: undef, 5"],
+    );
+    // It used to call itself until it ran out of stack.
+    expect_prints("module m() { v = f(); function f() = v; echo(v); } m();", &[unknown, "ECHO: undef"]);
+    // A literal in a block, called before a variable of the block is assigned.
+    expect_prints("q = 7; translate([0,0,0]) { f = function() q; a = f(); q = 1; echo(a, f()); }", &["ECHO: 7, 1"]);
+    expect_prints("module m() { q = 7; if (true) { a = (function() q)(); q = 1; echo(a); } } m();", &["ECHO: 7"]);
+    expect_prints("module m() { let(f = function() v, a = f(), v = 4) echo(a, f()); } m();", &[unknown, "ECHO: undef, 4"]);
+    // At file level it was right already.
+    expect_prints("a = f(); v = 3; function f() = v; echo(a, f());", &[unknown, "ECHO: undef, 3"]);
+}
+
+/// Its own name too.
+#[test]
+fn Scoping__ALiteralInALetListUsesTheNamesOfTheList() {
+    expect_prints("echo(let(a = [function(n) n == 0 ? 0 : 1 + a[0](n - 1)]) a[0](3));", &["ECHO: 3"]);
+    expect_prints(
+        "module m(q) { x = let(a = [function(n) b + n + q], b = 4) a[0](3); echo(x); } m(7);",
+        &["ECHO: 14"],
+    );
+    expect_prints("echo([for (i = [1:2]) let(z = [function() y + i], y = 5) z[0]()]);", &["ECHO: [6, 7]"]);
+    expect_prints("i = 7; echo([for (f = [function() i], i = 0; i < 2; i = i + 1) f[0]()]);", &["ECHO: [0, 0]"]);
+    expect_prints("echo(let(f = [function() g(1)], g = function(x) x + 1) f[0]());", &["ECHO: 2"]);
+    expect_prints("echo(let(f = [function() b], b = 4) let(b = 5) [f[0](), b]);", &["ECHO: [4, 5]"]);
+}
+
+/// A module literal may use any name of the list. A $-name is no such variable: it is the caller's.
+#[test]
+fn Scoping__AModuleLiteralInALetListUsesTheNamesOfTheList() {
+    expect_prints("x = let(m = module() { echo($x, k); }, $x = 3, k = 2) m; $x = 1; x();", &["ECHO: 1, 2"]);
+    expect_prints("x = let(m = module(n) { echo(n); if (n > 0) m(n - 1); }) m; x(1);", &["ECHO: 1", "ECHO: 0"]);
+}
+
+/// Until then it means what it does outside the list.
+#[test]
+fn Scoping__ALiteralInALetListDoesNotSeeANameBeforeItIsAssigned() {
+    let unknown = "WARNING: Ignoring unknown variable \"b\" in file <string>, line 1";
+    // The name being assigned: this used to call itself until the stack ran out.
+    expect_prints("echo(let(b = (function() b)()) b);", &[unknown, "ECHO: undef"]);
+    expect_prints("b = 1; echo(let(b = (function() b + 1)()) b);", &["ECHO: 2"]);
+    expect_prints("function f(b) = let(b = (function() b + 1)()) b; echo(f(1));", &["ECHO: 2"]);
+    expect_prints(
+        "function f(b) = let(h = function(n) let(b = (function() b + n)()) b) h(10); echo(f(1));",
+        &["ECHO: 11"],
+    );
+    expect_prints("echo([for (i = [1:3]) let(i = (function() i * 2)()) i]);", &["ECHO: [2, 4, 6]"]);
+    // One further on, read before and after.
+    expect_prints(
+        "echo(let(f = [function() b], x = f[0](), b = 4, y = f[0]()) [x, y]);",
+        &[unknown, "ECHO: [undef, 4]"],
+    );
+    expect_prints("b = 1; echo(let(f = [function() b], x = f[0](), b = 4, y = f[0]()) [x, y]);", &["ECHO: [1, 4]"]);
+    expect_prints("function f(b) = let(a = [function() b], b = 4) a[0](); echo(f(9));", &["ECHO: 4"]);
+    expect_prints(
+        "g = function() 5; echo(let(f = function() g(), v = f(), g = function() 6) [v, f()]);",
+        &["ECHO: [5, 6]"],
+    );
+}
+
+#[test]
+fn Scoping__ARenderInALiteralReadsTheVariablesAroundIt() {
+    expect_prints(
+        "function f(k) = let(m = [function() render() { cube(l); }.volume], l = k + 1) m[0](); echo(f(2));",
+        &["ECHO: 27"],
+    );
+    expect_prints(
+        "function f(k) = let(m = function() render() { q = k + 1; cube([k, q, 1]); }.volume) m(); echo(f(2));",
+        &["ECHO: 6"],
+    );
+}
+
+/// Only one of the ternary's literals names the function after it; choosing the other one crashed.
+#[test]
+fn Scoping__OneLiteralOfATernaryUsesTheNextFunctionOfTheList() {
+    let script = |k: &str| format!("k = {k}; echo(let(a = k > 1 ? function() 1 : function() d(), d = function() 2) a());");
+    expect_prints(&script("3"), &["ECHO: 1"]);
+    expect_prints(&script("0"), &["ECHO: 2"]);
+}
+
+/// The condition of a ternary of literals runs before any of the list's later names is assigned.
+#[test]
+fn Scoping__TheConditionBeforeALiteralDoesNotSeeTheNamesOfTheList() {
+    expect_prints(
+        "b = 7; echo(let(a = b == 7 ? function() 1 : function() 2, b = function() 1) a());",
+        &["ECHO: 1"],
+    );
+    expect_prints(
+        "a = 7; echo(let(a = a == 7 ? function(n) n == 0 ? 0 : 1 + a(n - 1) : function() 2) a(4));",
+        &["ECHO: 4"],
+    );
+    expect_prints(
+        "g = function() 5; echo(let(f = function() g(), h = f() == 5 ? function() 1 : function() 2, \
+         g = function() 3) [h(), f()]);",
+        &["ECHO: [1, 3]"],
+    );
+}
+#[test]
+fn Scoping__ALiteralInAComprehensionsLetUsesTheNextFunctionOfTheList() {
+    expect_prints(
+        "echo([for(q = [1, 2]) let(a = [function() b()], b = function() q) each [a[0]()]]);",
+        &["ECHO: [1, 2]"],
     );
 }

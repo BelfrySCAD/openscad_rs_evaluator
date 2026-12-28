@@ -626,23 +626,21 @@ impl Evaluator {
         } else if name == "PI" {
             return Ok(std::f64::consts::PI.into());
         } else {
-            let (decl, at_root) = {
+            // let_ holds every variable of the calls, blocks and let()s around the name that has
+            // been assigned. One of them that is not there is assigned further on, and here the name
+            // means what it does in the file.
+            let found = {
                 let scopes = ctx.scopes.borrow();
-                let decl = ctx.scope.and_then(|s| scopes.lookup_variable(s, name)).cloned();
-                let scope = decl.as_ref().and_then(|d| scopes.get(d));
-                (decl, scope.filter(|s| scopes.parent(*s).is_none()))
+                let root = ctx.scope.map(|s| scopes.root_of(s));
+                root.and_then(|r| Some((r, scopes.lookup_variable(r, name)?.clone())))
             };
-            if let Some(decl) = decl {
-                let Some(a) = decl.cast::<Assignment>() else { return Ok(Value::Undef) };
-                let global = match at_root.filter(|_| self.root_ctx.is_some()) {
-                    Some(root) => self.file_global(root, name)?,
-                    None => None,
-                };
-                match global {
+            if let Some((root, decl)) = found {
+                match self.file_global(root, name)? {
                     Some(Some(v)) => return Ok(v),
                     // Its file's globals are being evaluated, and this one comes later.
                     Some(None) => {}
-                    None => return self.eval_expr(&a.expr, ctx),
+                    // A host that evaluates an expression without running the file.
+                    None => return self.eval_expr(&decl.as_::<Assignment>().expr, ctx),
                 }
             }
         }
