@@ -351,8 +351,8 @@ impl OpenFace {
 /// without any.
 ///
 /// HarfBuzz asks for origins in groups of 32 glyphs. If one of them is no glyph, as is left where a
-/// ligature was made, all of the group get the line's ascent for a top. So the text is shaped once
-/// to see its glyphs, and once more if there are such groups.
+/// ligature was made, or cannot be read, all of the group get the line's ascent for a top. So the text
+/// is shaped once to see its glyphs, and once more if there are such groups.
 struct Vertical<'a> {
     face: &'a OpenFace,
     /// The glyphs whose origin was asked for, in order.
@@ -366,7 +366,9 @@ impl FontFuncs for Vertical<'_> {
         if glyph.to_u32() >= self.face.font.num_glyphs() {
             return 0;
         }
-        -self.face.own_vertical(glyph).map_or(self.face.info.line_height, |v| v.0)
+        // Without a table the height is the glyph's own, and one that cannot be read has none.
+        let made_up = || self.face.points(glyph).map_or(0, |_| self.face.info.line_height);
+        -self.face.own_vertical(glyph).map_or_else(made_up, |v| v.0)
     }
     fn glyph_v_origin(&self, font: &ShaperFont, glyph: Gid) -> (i32, i32) {
         let mut asked = self.asked.borrow_mut();
@@ -620,9 +622,8 @@ impl FontProvider for SystemFontProvider {
         let Handle { face, features } = self.handle(font);
         let mut vertical = Vertical { face: &face, asked: RefCell::default(), plain: vec![] };
         let mut buf = shape(&vertical, text, opts, &features);
-        let count = face.font.num_glyphs();
         let groups = vertical.asked.take();
-        vertical.plain = groups.chunks(GROUP).map(|g| g.iter().any(|g| g.to_u32() >= count)).collect();
+        vertical.plain = groups.chunks(GROUP).map(|g| g.iter().any(|g| face.points(*g).is_none())).collect();
         if vertical.plain.contains(&true) {
             buf = shape(&vertical, text, opts, &features);
         }

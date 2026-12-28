@@ -1069,6 +1069,26 @@ fn BcovFontFiles__AFontIsDrawnInItsOwnOutlines() {
 }
 
 #[test]
+fn BcovFontFiles__AGlyphThatCannotBeLoadedDrawsNothing() {
+    if !alone() {
+        return;
+    }
+    let _folder = font_folder(&[("box.ttf", make_ttf("Bcov Box", "Regular"))]);
+    let r = run("text(\"BA\", size=7.2, font=\"Bcov Box\");");
+    expect_area(&r, 35.0, 1e-6, "BA"); // the A alone, after B's advance
+    expect_box(&r, [6.0, 0.0, 11.0, 7.0], "BA");
+    // Its height comes from the glyph, so in a vertical run it takes none.
+    let metrics = |text: &str, what: &str| {
+        run(&format!("echo(textmetrics(\"{text}\", size=7.2, font=\"Bcov Box\", direction=\"ttb\").{what});")).log
+    };
+    assert_eq!(metrics("AB", "advance"), metrics("A", "advance"));
+    assert_eq!(metrics("AB", "size"), metrics("A", "size"));
+    assert_eq!(metrics("B", "size"), ["ECHO: [0, 0]"]);
+    // And the A beside it hangs from the line's ascent, not from the middle of its own height.
+    assert_eq!(metrics("AB", "position"), ["ECHO: [-3, -8]"]);
+}
+
+#[test]
 fn BcovFontFiles__AContourEnclosingNothingHasNoInk() {
     if !alone() {
         return;
