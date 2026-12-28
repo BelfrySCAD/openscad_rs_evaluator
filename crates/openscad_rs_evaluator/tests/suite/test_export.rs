@@ -73,6 +73,22 @@ fn ExportStl__NoGeometryThrows() {
 }
 
 #[test]
+fn ExportStl__SolidsWithoutVolumeAreNoGeometry() {
+    // Their union is empty: STL and OFF wrote a file with nothing in it.
+    let flat =
+        bodies_of("scale([1,1,1e-300]) sphere(1,$fn=8); translate([.5,0,0]) scale([1,1,1e-300]) sphere(1,$fn=8);");
+    let speck = bodies_of("cube(1e-9);");
+    for name in ["flat.stl", "flat.off", "flat.3mf"] {
+        let path = temp_path(name);
+        for bodies in [&flat, &speck] {
+            assert_eq!(export_model(&path, bodies, &Default::default()).unwrap_err(), "No geometry to export", "{name}");
+        }
+        assert!(!std::path::Path::new(&path).exists(), "{name}");
+    }
+    assert!(write_stl(&temp_path("flat.stl"), &flat).is_err());
+}
+
+#[test]
 fn ExportStl__CoordinatesPastSinglePrecisionAreRefused() {
     // The file would hold infinities. The union of touching parts whose size has no square never ended.
     let result = |name: &str, code: &str| export_model(&temp_path(name), &bodies_of(code), &Default::default());

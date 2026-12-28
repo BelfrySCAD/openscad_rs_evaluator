@@ -204,6 +204,9 @@ pub fn export_model(path: &str, bodies: &[ColoredBody], opts: &ExportOptions) ->
                 mesh = stripped;
             }
         }
+        if mesh.tri_verts.is_empty() {
+            return Err(NO_GEOMETRY.into());
+        }
         let d = check_mesh(&mesh);
         if !d.ok() {
             warnings.push(format!("exported mesh {}", d.summary()));
