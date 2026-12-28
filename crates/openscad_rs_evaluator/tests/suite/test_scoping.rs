@@ -133,3 +133,31 @@ fn Scoping__IndexedChildrenSeeTheirBlocksAssignments() {
     assert!(any_contains(&out, "ECHO: c = 4"));
     assert!(!any_contains(&out, "unknown variable"));
 }
+
+/// What the script prints, message by message. OpenSCAD's answers, where it can say.
+#[track_caller]
+fn expect_prints(src: &str, expected: &[&str]) {
+    assert_eq!(evaluate_src(src).messages(), expected, "{src}");
+}
+
+/// The let is in the slots of the module's frame, which are told by the module's declaration.
+#[test]
+fn Scoping__ALiteralInAModuleKeepsTheLetAroundIt() {
+    expect_prints("module M() { f = let(k=3) function() k; echo(f()); } M();", &["ECHO: 3"]);
+    expect_prints(
+        "module M(p, k=1) {
+           f = let(k=3) function() k; echo(f());
+           g = [for(k=[4,5]) function(x) x+k+p]; echo(g[0](10), g[1](10));
+           h = let(k=6) let(j=k+1) function() [j,k,p]; echo(h());
+           i = [for(k=7,n=0;n<2;n=n+1,k=k+1) function() k]; echo(i[0](), i[1]());
+           j = let(k=8) function() function() k; echo(j()());
+           l = let(k=2, F=function() k, G=function() F()+k) G; echo(l());
+           for(k=[12]) { m = let(z=1) function() k+z; echo(m()); }
+         }
+         M(100);",
+        &["ECHO: 3", "ECHO: 114, 115", "ECHO: [7, 6, 100]", "ECHO: 7, 8", "ECHO: 8", "ECHO: 4", "ECHO: 13"],
+    );
+    // Passed on, and in a module literal, which OpenSCAD does not have.
+    expect_prints("module K(F) echo(F());\nmodule T(a) K(let(b=a+1) function() [a,b]);\nT(5);", &["ECHO: [5, 6]"]);
+    expect_prints("module M(p, k=1) { m = let(k=3) module() { echo(k,p); }; m(); }\nM(2);", &["ECHO: 3, 2"]);
+}

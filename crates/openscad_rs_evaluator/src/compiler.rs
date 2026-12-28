@@ -39,13 +39,20 @@ pub fn compile_expr(expr: &NodeRef, scope: Option<ScopeId>, setup: &Setup) -> Co
 }
 pub fn compile_module_body(decl: &NodeRef, setup: &Setup) -> CompiledChunk {
     let scope = setup.table().get(decl);
-    let mut chunk = compile_statements(&decl.as_::<ModuleDeclaration>().children, scope, setup);
-    chunk.self_decl = Some(decl.clone());
-    chunk
+    compile_body(&decl.as_::<ModuleDeclaration>().children, scope, Some(decl), setup)
 }
 pub fn compile_statements(stmts: &[NodeRef], scope: Option<ScopeId>, setup: &Setup) -> CompiledChunk {
+    compile_body(stmts, scope, None, setup)
+}
+fn compile_body(
+    stmts: &[NodeRef],
+    scope: Option<ScopeId>,
+    self_decl: Option<&NodeRef>,
+    setup: &Setup,
+) -> CompiledChunk {
     let table = setup.table();
-    let mut c = Compiler::new(&table, setup.coverage, scope, None, vec![]);
+    let mut c = Compiler::new(&table, setup.coverage, scope, self_decl, vec![]);
+    c.chunk.self_decl = self_decl.cloned();
     c.chunk.is_module = true;
     c.statement_list(stmts);
     c.finish()
