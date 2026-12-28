@@ -15,6 +15,20 @@ const SPHERE_CLOUD: &str = "pts = [for (i = [0:399]) let(t = i * 137.508, z = 1 
 fn sole_body(e: &Evaluated) -> &Solid {
     e.bodies[0].solid()
 }
+/// How far the skin's corners are from the line a-b: the least and the most.
+fn distances_from(m: &MeshGL64, a: [f64; 3], b: [f64; 3]) -> (f64, f64) {
+    let sub = |p: [f64; 3], q: [f64; 3]| [0, 1, 2].map(|k| p[k] - q[k]);
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let ab = sub(b, a);
+    let distance = |v: &[f64]| {
+        let p = [v[0], v[1], v[2]];
+        let t = (dot(sub(p, a), ab) / dot(ab, ab)).clamp(0.0, 1.0);
+        let off = sub(p, [0, 1, 2].map(|k| a[k] + ab[k] * t));
+        dot(off, off).sqrt()
+    };
+    let all = m.vert_properties.chunks_exact(m.num_prop as usize).map(distance);
+    all.fold((f64::MAX, 0.0), |(least, most), d| (least.min(d), most.max(d)))
+}
 
 #[test]
 fn AlphaWrap__BridgesGapsNarrowerThanAlpha() {
@@ -184,4 +198,36 @@ fn AlphaWrap__FeatureLevelTwoMeansPoints() {
     let out = e.messages();
     assert_eq!(out.len(), 1);
     assert_eq!(out[0], "ECHO: 2");
+}
+
+#[test]
+fn AlphaWrap__ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs() {
+    let cases = [
+        ("alpha_wrap(0.3, 0.0006568) polyhedron([[0,0,0],[0.421875,-0.5625,1.265625],[-0.1875,0.25,-0.5625]], [[0,2,1]]);",
+         0.0006568, [0.421875, -0.5625, 1.265625], [-0.1875, 0.25, -0.5625]),
+        ("alpha_wrap(0.1, 2.53e-06) polyhedron([[0,0,0],[0.125,0.75,-0.75],[-0.125,-0.75,0.75]], [[0,1,2]]);",
+         2.53e-6, [0.125, 0.75, -0.75], [-0.125, -0.75, 0.75]),
+        ("alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.125,0.75,-0.75],[1,6,-6]], [[1,2,0]]);", 1e-3, [0.0; 3],
+         [1.0, 6.0, -6.0]),
+        // Not quite in line, by 1e-6 of the length: far less than the offset.
+        ("alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.375,0.75,-0.75],[0.5,1,-1.000002]], [[2,0,1]]);", 1e-3, [0.0; 3],
+         [0.5, 1.0, -1.0]),
+        ("alpha_wrap(0.1, 1e-4) polyhedron([[0,0,0],[0.25,-0.375,0.75],[0.5000005,-0.75,1.5]], [[1,2,0]]);", 1e-4, [0.0; 3],
+         [0.5, -0.75, 1.5]),
+    ];
+    for (call, offset, a, b) in cases {
+        let e = eval_src(call);
+        assert_eq!(e.bodies.len(), 1, "{call}");
+        let skin = sole_body(&e);
+        assert_eq!(skin.status(), MeshError::NoError, "{call}");
+        assert_eq!(skin.decompose().len(), 1, "{call}");
+        let (least, most) = distances_from(&skin.get_mesh_gl64(-1), a, b);
+        assert_near!(least, offset, 0.03 * offset);
+        assert_near!(most, offset, 0.03 * offset);
+        // A rod with round ends holds it; its corners are all on that surface.
+        let length = [0, 1, 2].map(|k| (b[k] - a[k]).powi(2)).iter().sum::<f64>().sqrt();
+        let area = PI * offset * offset;
+        assert!(skin.volume() < area * (length + 4.0 * offset / 3.0), "{call}");
+        assert!(skin.volume() > 0.3 * area * length, "{call}");
+    }
 }

@@ -24,6 +24,11 @@ const MAX_POINTS: usize = if cfg!(test) { 2_000 } else { 5_000_000 };
 /// Of the offset: how far apart faces may lie and still be merged at the end.
 const MERGE: f64 = 1.0 / 100.0;
 
+/// The square of a triangle's height over its length: below this it is a sliver, and below the next its
+/// corners are in line as far as an f32 says.
+const SLIVER2: f64 = 1e-6;
+const IN_LINE2: f64 = 1e-14;
+
 type Tri = [Vec3; 3];
 
 fn vec3(v: f64) -> Vec3 {
@@ -58,15 +63,41 @@ fn closest_on_tri(p: Vec3, &[a, b, c]: &Tri) -> Vec3 {
         return c;
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    if vb <= 0.0 && d6 <= 0.0 {
         return a + ac * (d2 / (d2 - d6));
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+    if va <= 0.0 {
         return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
     }
     let den = 1.0 / (va + vb + vc);
+    // The weights of a sliver are off by far more than its width, so only the one across it is used: the
+    // place along it is measured afresh.
+    let ab2 = dot(ab, ab);
+    if va + vb + vc < SLIVER2 * ab2 * ab2 {
+        let q = a + ac * (vc * den);
+        return q + ab * (dot(ab, p - q) / ab2);
+    }
     a + ab * (vb * den) + ac * (vc * den)
+}
+
+/// What `closest_on_tri` needs of a triangle much longer than it is wide: its longest side first. One
+/// whose corners are in line but for rounding is that side alone, as the sums there would be nothing
+/// but rounding.
+fn tidied(t: Tri) -> Tri {
+    let [a, b, c] = t;
+    let length2 = |t: &Tri| dot(t[1] - t[0], t[1] - t[0]);
+    let turned = [[b, c, a], [c, a, b]].iter().fold(t, |l, x| if length2(&l) < length2(x) { *x } else { l });
+    let [a, b, c] = turned;
+    let normal = cross(b - a, c - a);
+    let (n2, ab4) = (dot(normal, normal), length2(&turned) * length2(&turned));
+    if n2 <= IN_LINE2 * ab4 {
+        [a, b, a]
+    } else if n2 < SLIVER2 * ab4 {
+        turned
+    } else {
+        t
+    }
 }
 
 /// Whether a tetrahedron and a triangle overlap: no direction holds them apart.
@@ -111,6 +142,7 @@ struct Oracle {
 impl Oracle {
     fn new(tris: Vec<Tri>) -> Oracle {
         let count = tris.len();
+        let tris = tris.into_iter().map(tidied).collect();
         let mut o = Oracle { tris, nodes: vec![] };
         o.build(0..count);
         o
