@@ -799,8 +799,8 @@ fn Corners__CoverageOfAModuleLiteral() {
 }
 #[test]
 fn Corners__AnImageThatIsNoneOrHasNoSize() {
-    for bytes in [&b"GIF89a"[..], b"GIF89a\0\0\0\0\0\0\0;", b"not an image, and no numbers"] {
-        let e = reads("a.png", bytes, "surface(\"FILE\");");
+    for bytes in [&b"GIF89a"[..], b"GIF89a\0\0\0\0\0\0\0;", b"BM, but no image"] {
+        let e = reads("a.gif", bytes, "surface(\"FILE\");");
         assert!(is_empty(&e));
         assert!(e.last_message().contains("Can't read PNG image"), "{:?}", e.messages());
     }

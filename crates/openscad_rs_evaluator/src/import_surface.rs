@@ -15,10 +15,14 @@ pub struct SurfaceData {
     pub warnings: Vec<String>,
 }
 
-/// Formats but PNG go by the name of the file.
-fn has_image_extension(path: &str) -> bool {
+/// An image other than PNG, which OpenSCAD does not read: named as one and beginning as one, since
+/// OpenSCAD reads a text grid under any name.
+fn is_other_image(path: &str, bytes: &[u8]) -> bool {
+    if ![&b"\xff\xd8\xff"[..], b"BM", b"GIF8"].iter().any(|start| bytes.starts_with(start)) {
+        return false;
+    }
     let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    ["png", "jpg", "jpeg", "bmp", "gif"].contains(&extension.as_str())
+    ["jpg", "jpeg", "bmp", "gif"].contains(&extension.as_str())
 }
 /// Asked before anything of that size is made.
 fn too_many_heights(path: &str, rows: usize, cols: usize) -> Result<(), String> {
@@ -98,7 +102,7 @@ pub fn load_surface(path: &str, invert: bool) -> SurfaceData {
     let bytes = Path::new(path).is_file().then(|| std::fs::read(path).ok()).flatten();
     let result = match bytes {
         None => Err(format!("The file '{path}' couldn't be opened.")),
-        Some(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || has_image_extension(path) => {
+        Some(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || is_other_image(path, &bytes) => {
             read_image(path, &bytes, invert)
         }
         Some(bytes) => read_grid(path, &to_text(bytes)),

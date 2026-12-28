@@ -88,6 +88,45 @@ fn Surface__UniformGrayImageVolumeMatchesLuminanceFormula() {
     assert_near!(e.bodies[0].solid().bounding_box().max.z, height, 1e-9);
 }
 
+/// OpenSCAD 2026.11-RC1 goes by the PNG signature alone, whatever the file is called; everything
+/// else is a text grid. JPEG, BMP and GIF are ours, and are likewise told by how the file begins.
+#[test]
+fn Surface__TheFilesContentDecidesBetweenImageAndGrid() {
+    for name in ["grid.png", "grid.JPG", "grid.jpeg", "grid.bmp", "grid.gif"] {
+        let e = surface(name, "1 2\n3 4\n", "");
+        assert!(e.messages().is_empty(), "{name}: {:?}", e.messages());
+        assert_eq!(e.bodies.len(), 1);
+        assert_near!(e.bodies[0].solid().volume(), 2.5, 1e-9);
+    }
+
+    // Each kind of image still reads under its own name, and a PNG under any.
+    let gray = image::DynamicImage::from(image::GrayImage::from_raw(3, 3, vec![128; 9]).unwrap());
+    let encoded = |format| {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        gray.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    };
+    // A 3x3 GIF, every pixel the same gray.
+    let mut gif = b"GIF87a\x03\0\x03\0\x81\0\0\x80\x80\x80".to_vec();
+    gif.extend([0; 9]);
+    gif.extend(b",\0\0\0\0\x03\0\x03\0\0\x08\x07\0\x01\x08\x1c\x38\x30\x20\0;");
+    for (name, bytes) in [
+        ("image.dat", grey_png(3, 3, vec![128; 9])),
+        ("image.jpg", encoded(image::ImageFormat::Jpeg)),
+        ("image.bmp", encoded(image::ImageFormat::Bmp)),
+        ("image.gif", gif),
+    ] {
+        let e = surface(name, bytes, "");
+        assert_eq!(e.bodies.len(), 1, "{name}: {:?}", e.messages());
+        assert_near!(e.bodies[0].solid().bounding_box().max.z, 50.196, 0.5);
+    }
+
+    // The signature with nothing readable after it is a broken PNG.
+    let log = surface("broken.dat", b"\x89PNG\r\n\x1a\n1 2\n", "").messages();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].contains("Can't read PNG image '"), "{}", log[0]);
+}
+
 #[test]
 fn Surface__InvertFlipsTheHeightMapping() {
     let png = grey_png(3, 3, vec![200; 9]);
