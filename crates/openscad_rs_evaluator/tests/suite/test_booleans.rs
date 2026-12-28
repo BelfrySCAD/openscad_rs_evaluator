@@ -2220,3 +2220,65 @@ fn Union2d__TheHolesOfAThinSparseWallAreKept() {
     assert_near!(cs.area(), 1313.844, 1e-2);
     assert_eq!(cs.num_contour(), 17);
 }
+
+// BelfrySCAD#1280: closing hairlines left edges of almost no length, and
+// offset(delta=) drew a long spike from some of them. The parts here are well
+// apart, so offsetting their union is offsetting each one.
+const PETALS: &str = "module petal(r) rotate(r) hull() {
+      translate([14, 0]) square(3.3, center=true);
+      translate([35, 0]) circle(d=11.5, $fa=0.5, $fs=0.4); }
+    ";
+
+fn one_petal() -> f64 {
+    eval_src(&[PETALS, "offset(delta=0.5) petal(0);"].concat()).bodies[0].flat().area()
+}
+
+#[test]
+fn Union2d__PartsThatDoNotMeetAreLeftAlone() {
+    let all = eval_src(&[PETALS, "offset(delta=0.5) for (r = [0:30:359]) petal(r);"].concat());
+    assert_eq!(all.bodies.len(), 1);
+    assert_eq!(all.bodies[0].flat().num_contour(), 12);
+    assert_near!(all.bodies[0].flat().area(), 12.0 * one_petal(), 1e-3);
+}
+
+// The same with one real hairline to close elsewhere in the union.
+#[test]
+fn Union2d__ClosingAHairlineLeavesNoSpikesForOffset() {
+    let joined = "translate([100, 0]) { square(10); translate([10 + 3e-7, 0]) square([1, 10]); }";
+    let all = eval_src(&[PETALS, "offset(delta=0.5) { for (r = [0:30:359]) petal(r); ", joined, " }"].concat());
+    assert_eq!(all.bodies.len(), 1);
+    assert_eq!(all.bodies[0].flat().num_contour(), 13);
+    assert_near!(all.bodies[0].flat().area(), 12.0 * one_petal() + 12.0 * 11.0, 1e-3);
+}
+
+// Two halves of a frame that miss each other at both ends: two contours
+// before, and two after (the outline and its hole), but they were joined.
+#[test]
+fn Union2d__AJoinThatMakesAHoleCounts() {
+    let u = eval_src(
+        "module half() difference() { square([10, 20]); translate([5, 5]) square([6, 10]); }
+        union() { half(); translate([20 + 3e-7, 0]) mirror([1, 0]) half(); }",
+    );
+    assert_eq!(u.bodies.len(), 1);
+    assert_eq!(u.bodies[0].flat().decompose().len(), 1);
+    assert_near!(u.bodies[0].flat().area(), 300.0, 1e-4);
+}
+
+// A crack with a dead end: closing it changes neither the number of outlines
+// nor of holes, only how long the outline is.
+#[test]
+fn Union2d__ADeadEndHairlineIsClosed() {
+    let u = eval_src(
+        "union() { square(10); translate([10 + 3e-7, 0]) square(10);
+          translate([9, 0]) square([2, 3]); translate([40, 0]) square(10); }",
+    );
+    assert_eq!(u.bodies.len(), 1);
+    let mut around = 0.0;
+    for path in u.bodies[0].flat().polygons() {
+        for (i, p) in path.iter().enumerate() {
+            let q = path[(i + 1) % path.len()];
+            around += (p.x - q.x).hypot(p.y - q.y);
+        }
+    }
+    assert_near!(around, 60.0 + 40.0, 1e-3);
+}

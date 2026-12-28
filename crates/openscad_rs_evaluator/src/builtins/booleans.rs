@@ -56,7 +56,10 @@ pub fn close_hairlines(s: &Section) -> Section {
         return s.clone();
     }
     let grown = s.offset(HAIRLINE, JoinType::Miter, MITER_LIMIT, 0).offset(-HAIRLINE, JoinType::Miter, MITER_LIMIT, 0);
-    Section::new(grown.polygons(), FillRule::Positive)
+    // Growing and shrinking by so little leaves edges of almost no length, whose direction is
+    // rounding noise: a later offset(delta=) drew some of them out into spikes that cut through the
+    // model (BelfrySCAD#1280). So those go.
+    Section::new(grown.polygons(), FillRule::Positive).simplify(HAIRLINE)
 }
 
 /// A statement that makes nothing still counts as an operand if it could have made something.
