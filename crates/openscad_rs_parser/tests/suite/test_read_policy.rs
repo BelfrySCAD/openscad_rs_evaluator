@@ -66,6 +66,7 @@ fn ReadPolicy__AHomeThatIsNoneOrEndsInASlash() {
     for odd in ["", "no-such-home/"] {
         std::env::set_var(HOME_VAR, odd);
         assert_eq!(script_read_refusal(&home.at("lib/ok.scad")), "");
+        #[cfg(unix)] // Windows has no such file
         assert_ne!(script_read_refusal("/etc/hosts"), "");
     }
 }

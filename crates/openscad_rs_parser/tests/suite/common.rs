@@ -131,10 +131,11 @@ impl TempDir {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("oscad_rs_test_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
+        // With `/`, as generic_string in C++: in a script `\` begins an escape.
+        TempDir(dir.to_str().unwrap().replace('\\', "/").into())
     }
     pub fn at(&self, name: &str) -> String {
-        self.0.join(name).to_str().unwrap().into()
+        format!("{}/{name}", self.0.display())
     }
     pub fn write(&self, name: &str, text: &str) -> String {
         let path = self.at(name);

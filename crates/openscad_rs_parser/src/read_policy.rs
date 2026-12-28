@@ -67,12 +67,13 @@ fn protected_places() -> Vec<String> {
 /// Why a script may not read `path`, or "" if it may. Decided on the real path, so a symlink or
 /// `..` cannot step around it. A path that does not exist is allowed: its read reports that.
 pub fn script_read_refusal(path: &str) -> String {
-    let Ok(real) = std::fs::canonicalize(path) else { return String::new() };
+    let Ok(file) = canonical(std::path::Path::new(path)) else { return String::new() };
+    let real = std::path::Path::new(&file);
     // A device, FIFO or socket can hang the read or stream forever.
     if !real.is_file() && !real.is_dir() {
         return "it is not a regular file".into();
     }
-    let file = comparable(&real.to_string_lossy());
+    let file = comparable(&file);
     for place in protected_places() {
         if file.strip_prefix(&place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
             return format!("it is in a protected location ({place})");
