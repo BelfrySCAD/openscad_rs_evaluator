@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use manifold_rust::manifold::Manifold;
-use openscad_rs_evaluator::export::check_export_bodies;
+use openscad_rs_evaluator::export::{check_export_bodies, write_pdf, ExportPdfOptions};
 use openscad_rs_evaluator::mesh_check::*;
 
 fn mesh64(verts: &[f64], tris: &[u64]) -> MeshGL64 {
@@ -103,4 +103,19 @@ fn BcovMeshRepair__AHoleWithNoRimOfItsOwnIsReportedOpen() {
     let (fixed, report) = repair_mesh(&mesh64(&points, &faces), DEFAULT_WELD_TOLERANCE);
     assert_eq!(check_mesh(&fixed).summary(), "2 boundary edges, 1 non-manifold edge");
     assert_eq!(report.summary(), "1 hole filled (1 triangles), 1 hole left open");
+}
+
+#[test]
+fn BcovExport2d__AGridSizeThatIsNoSizeMeansTwoMillimetres() {
+    let grid = |size: f64| {
+        let opts = ExportPdfOptions { show_grid: true, grid_size: size, add_meta_data: false, ..Default::default() };
+        let path = temp_path("bcov_grid.pdf");
+        write_pdf(&path, &eval_src("square(10);").bodies, &opts).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let two = grid(2.0);
+    assert_ne!(grid(5.0), two);
+    for size in [0.0, 0.5, -3.0, f64::NAN] {
+        assert_eq!(grid(size), two, "{size}");
+    }
 }
