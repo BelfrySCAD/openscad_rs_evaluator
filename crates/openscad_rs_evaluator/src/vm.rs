@@ -465,9 +465,11 @@ fn run(ev: &mut Evaluator, f: &mut Box<VmFrame>, base: usize) -> EvalResult<Valu
     }
 }
 
-/// A debugger stops once per line, and again when a loop comes round to it.
+/// A debugger stops once per line, and again when a loop comes round to it. A call or a ternary on the
+/// line where its statement stopped is no stop of its own. The body of a function has no statement.
 fn statement_stop(ev: &mut Evaluator, f: &mut VmFrame, chunk: &CompiledChunk, ins: &Instruction) -> EvalResult<()> {
-    let mut came_round = f.pc <= f.stop_pc;
+    let function_body = chunk.self_decl.is_some() && !chunk.is_module && f.code.is_none();
+    let mut came_round = f.stop_line >= 0 && f.pc <= f.stop_pc;
     f.stop_pc = f.pc;
     let mut site = usize::try_from(ins.stop_site).ok();
     while let Some(s) = site.map(|i| &chunk.stop_sites[i]) {
@@ -476,9 +478,11 @@ fn statement_stop(ev: &mut Evaluator, f: &mut VmFrame, chunk: &CompiledChunk, in
         if line == f.stop_line && !came_round {
             continue;
         }
+        let call_site = matches!(s.node.kind(), NodeKind::PrimaryCall | NodeKind::TernaryOp);
+        let call_site = call_site && !came_round && !function_body;
         f.stop_line = line;
         came_round = false;
-        ev.check_debug(&s.node, f.ctx(), false, false, s.node.kind() == NodeKind::PrimaryCall)?;
+        ev.check_debug(&s.node, f.ctx(), false, false, call_site)?;
     }
     Ok(())
 }
@@ -885,6 +889,11 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::Cover => ev.cover_hit(&chunk.native_statements[a]),
         Op::CheckDebugStatement | Op::NativeCheckDebugExprLevel => {
             let expr_level = ins.op == Op::NativeCheckDebugExprLevel;
+            if !expr_level {
+                // A loop that came round to the statement did not come round within it.
+                f.stop_line = -1;
+                f.stop_pc = f.pc;
+            }
             ev.check_debug(&chunk.native_statements[a], f.ctx(), false, expr_level, false)?;
         }
         Op::StoreModuleVar => {
