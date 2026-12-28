@@ -1063,6 +1063,16 @@ fn imported(color: Value, bodies: Vec<ColoredBody>) -> [CsgRef; 1] {
 }
 
 #[test]
+fn BcovExportCsg__ACornerKeptOncePerFaceIsOnePoint() {
+    let cube = cuboid(0.0, 0.0, 0.0, 2.0, 2.0, 2.0).calculate_normals(0, 60.0);
+    assert!(cube.get_mesh_gl64(-1).num_vert() > 8);
+    let text = csg_text(&imported(Value::Undef, vec![solid(cube)]));
+    let points = &text[..text.find("faces").unwrap()];
+    assert_eq!(count(points, "["), 8 + 1, "{text}");
+    assert_near!(volume_of(&text), 8, 1e-6);
+}
+
+#[test]
 fn BcovExportCsg__AFinishedShapeOfAnotherColourSaysWhich() {
     // As a file with its own colours, imported inside a color(), and a body with nothing in it.
     let red = painted(cuboid(0.0, 0.0, 0.0, 1.0, 1.0, 1.0), RED);
