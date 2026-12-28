@@ -625,6 +625,24 @@ fn CliDebugRepl__StepEntersNextStatement() {
 }
 
 #[test]
+fn CliDebugRepl__NextLeavesAModuleOfAnotherFile() {
+    let lib = write_script("dbg_next_lib.scad", "module inner(n) {\n    cube(n);\n    cube(n+1);\n}\n");
+    let src = write_script("dbg_next_main.scad", &format!("use <{lib}>\ninner(3);\nsphere(4);\n"));
+    let out = scratch("dbg_next_out.stl");
+    let input = [&format!("break {lib}:3"), "run", "continue", "next", "continue"];
+    let r = run_with(&[&src, "-o", &out, "--debug"], &input);
+    assert_eq!(r.code, 0);
+    assert!(r.out.contains("Breakpoint hit at dbg_next_main.scad:3"), "{}", r.out);
+    // From an included file to the one that includes it the depth stays.
+    write_script("dbg_next_lib.scad", "cube(1);\ncube(2);\n");
+    write_script("dbg_next_main.scad", &format!("include <{lib}>\nsphere(4);\n"));
+    let input = [&format!("break {lib}:2"), "run", "next", "continue"];
+    let r = run_with(&[&src, "-o", &out, "--debug"], &input);
+    assert_eq!(r.code, 0);
+    assert!(r.out.contains("Breakpoint hit at dbg_next_main.scad:2"), "{}", r.out);
+}
+
+#[test]
 fn CliDebugRepl__FinishInsideFunctionPrintsReturnedValueAndBacktraceShowsCallFrame() {
     let src = write_script("fn.scad", "function f(x) = x + 1;\ny = f(2);\necho(y);\ncube(1);\n");
     let out = scratch("fn_out.stl");

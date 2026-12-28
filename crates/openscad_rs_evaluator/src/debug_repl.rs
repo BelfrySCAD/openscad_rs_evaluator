@@ -414,7 +414,10 @@ impl DebugRepl {
         let (line, depth) = (stop.line, stop.depth);
         let origin = self.resolve_origin(stop.origin);
         let step_hit = self.stepping.as_ref().is_some_and(|s| match s.how {
-            Step::Over => depth <= s.depth && origin == s.origin && line != s.line,
+            // Another file at the same depth is a child that a library's children() runs, which is
+            // stepped over -- except at top level, where it is the end of an include.
+            Step::Over if origin != s.origin => depth < s.depth || depth == 0,
+            Step::Over => depth <= s.depth && line != s.line,
             Step::Into => line != s.line || origin != s.origin,
             Step::Out => depth < s.depth,
             Step::ToChild => self.child_targets.contains(&(origin.clone(), line)) || depth < s.depth,
