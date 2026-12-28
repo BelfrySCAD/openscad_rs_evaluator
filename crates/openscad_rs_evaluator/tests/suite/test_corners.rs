@@ -810,7 +810,7 @@ fn Corners__AnSvgWithAnEntityThatIsNotWhole() {
     let svg = "<!DOCTYPE svg [<!ENTITY bad><!ENTITY w \"4\">]><svg xmlns=\"http://www.w3.org/2000/svg\">\
                <rect width=\"&w;\" height=\"2\"/></svg>";
     let e = reads("a.svg", svg, "import(\"FILE\", dpi=25.4);");
-    assert_near!(e.bodies[0].section.as_ref().unwrap().area(), 8, 1e-6);
+    assert!(e.last_message().contains("ERROR: Error parsing file"), "{:?}", e.messages()); // as RC1
 }
 #[test]
 fn Corners__ExtrusionsThatTurnOrScaleByNothing() {

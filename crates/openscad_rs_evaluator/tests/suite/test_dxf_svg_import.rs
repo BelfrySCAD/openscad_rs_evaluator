@@ -410,6 +410,104 @@ fn SvgImport__ACharacterReferenceMayHaveLeadingZeros() {
     assert_eq!(width("5&#00000000000;"), "refused");
 }
 
+const SVG_RECT: &str = "<rect width=\"5\" height=\"2\"/>";
+fn svg_drawing() -> String {
+    format!("<svg>{SVG_RECT}</svg>")
+}
+
+// Every outcome here and in the next test is OpenSCAD 2026.11-RC1's.
+#[test]
+fn SvgImport__EntitiesExpandAsXmlHasThem() {
+    let drawing = &svg_drawing()[..];
+    let attr = "<svg><rect width=\"&w;\" height=\"2\"/></svg>";
+    let text = &format!("<svg>&w;{SVG_RECT}</svg>")[..];
+    let across = &format!("<svg><g>&w;</g>{SVG_RECT}</svg>")[..];
+    for (subset, root, outcome) in [
+        // Character references are decoded where the entity is declared,
+        // references to other entities where it is used.
+        (r#"<!ENTITY w "&#53;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&#x35;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&#38;#53;">"#, attr, "drawn"),
+        (r#"<!ENTITY a "5"><!ENTITY w "&a;">"#, attr, "drawn"),
+        (r#"<!ENTITY w "&a;"><!ENTITY a "&b;"><!ENTITY b '5'>"#, attr, "drawn"),
+        (r#"<!ENTITY w "5"><!ENTITY w "9">"#, attr, "drawn"),
+        (r#"<!ENTITY % p "<!ENTITY w '5'>">%p;"#, attr, "drawn"),
+        (r#"<!-- <!ENTITY w "5"> -->"#, attr, "refused"),
+        // Recursive and undeclared ones matter once used, a value that is
+        // no EntityValue at once.
+        (r#"<!ENTITY w "&w;">"#, drawing, "drawn"),
+        (r#"<!ENTITY w "&w;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&w;">"#, text, "refused"),
+        (r#"<!ENTITY w "&a;"><!ENTITY a "&w;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&zz;">"#, drawing, "drawn"),
+        (r#"<!ENTITY w "&zz;">"#, attr, "refused"),
+        (r#"<!ENTITY w "a & b">"#, drawing, "refused"),
+        (r#"<!ENTITY w "&#0;">"#, drawing, "refused"),
+        (r#"<!ENTITY w "5%">"#, drawing, "refused"),
+        // A '<' may not enter an attribute, and text must be balanced.
+        (r#"<!ENTITY w "5&#60;">"#, attr, "refused"),
+        (r#"<!ENTITY w "&lt;">"#, r#"<svg><rect id="&w;" width="5" height="2"/></svg>"#, "drawn"),
+        (r#"<!ENTITY w "hi">"#, text, "drawn"),
+        (r#"<!ENTITY w "<g><!-- c --></g>">"#, text, "drawn"),
+        (r#"<!ENTITY w "<g>">"#, text, "refused"),
+        (r#"<!ENTITY w "</g><g>">"#, across, "refused"),
+        (r#"<!ENTITY w "a &#38; b">"#, text, "refused"),
+        // An external entity is not read, so only text may name it.
+        (r#"<!ENTITY w SYSTEM "x.txt">"#, text, "drawn"),
+        (r#"<!ENTITY w SYSTEM "x.txt">"#, attr, "refused"),
+        // The subset's quotes and comments hide its brackets.
+        (r#"<!ENTITY e "]"><!-- ] > --><!ATTLIST svg a CDATA "x>]">"#, drawing, "drawn"),
+        ("junk", drawing, "refused"),
+        // Another DTD, or a parameter entity, might have declared it.
+        ("%zz;", drawing, "refused"),
+        (r#"<!ENTITY % p " ">%p;"#, text, "drawn"),
+        (r#"<!ENTITY % p " ">"#, text, "refused"),
+    ] {
+        assert_eq!(svg_outcome(&format!("<!DOCTYPE svg [{subset}]>{root}")), outcome, "{subset} {root}");
+    }
+    assert_eq!(svg_outcome(&format!("<!DOCTYPE svg SYSTEM \"x.dtd\">{text}")), "drawn");
+}
+
+#[test]
+fn SvgImport__MarkupAroundTheDrawingMustBeWellFormed() {
+    let drawing = &svg_drawing()[..];
+    let everywhere = |markup: &str, outcome: &str| {
+        for text in
+            [format!("{drawing}{markup}"), format!("{markup}{drawing}"), format!("<svg>{markup}{SVG_RECT}</svg>")]
+        {
+            assert_eq!(svg_outcome(&text), outcome, "{text}");
+        }
+    };
+    for good in ["<!-- junk -->", "<!---->", "<?pi x?>", "<?a?><!--b--> \n"] {
+        everywhere(good, "drawn");
+    }
+    for bad in ["<!-- a -- b -->", "<!-- a --->", "<!-->", "<? x?>", "<??>", "<!x>", "<![cdata[x]]>"] {
+        everywhere(bad, "refused");
+    }
+    for bad in [
+        "<!-- junk",
+        "<?pi",
+        "<!DOCTYPE svg",
+        "<!DOCTYPE svg>",
+        "<![CDATA[x]]>",
+        "<!",
+        "<?",
+        "<?xml version=\"1.0\"?>",
+    ] {
+        assert_eq!(svg_outcome(&format!("{drawing}{bad}")), "refused", "{bad}");
+    }
+    // The XML declaration opens the file or is an error; so is a second DOCTYPE.
+    for (text, outcome) in [
+        (format!("<?xml version=\"1.0\"?><!DOCTYPE svg SYSTEM \"a>b\">{drawing}"), "drawn"),
+        (format!(" <?xml version=\"1.0\"?>{drawing}"), "refused"),
+        (format!("<!DOCTYPE svg><!DOCTYPE svg>{drawing}"), "refused"),
+        (format!("<svg><![CDATA[a & <b]]>{SVG_RECT}</svg>"), "drawn"),
+        (format!("<svg>]]>{SVG_RECT}</svg>"), "refused"),
+    ] {
+        assert_eq!(svg_outcome(&text), outcome, "{text}");
+    }
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 #[test]
 fn SvgImport__UnreadableSvgGetsOpenScadsMessage() {
