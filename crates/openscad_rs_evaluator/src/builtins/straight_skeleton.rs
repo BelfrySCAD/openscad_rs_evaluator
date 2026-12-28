@@ -69,7 +69,6 @@ struct Spoke {
 
 /// 2^-21 of the outline's size.
 const EPS: f64 = 256.0;
-const LOST: &str = "straight skeleton did not converge";
 
 type Segments = Vec<(usize, usize)>;
 
@@ -127,7 +126,8 @@ impl StraightSkeleton {
         s
     }
 
-    pub fn build(mut self) -> Result<Solid, &'static str> {
+    /// Empty where rounding has led the events astray, as they may never end.
+    pub fn build(mut self) -> Solid {
         for v in 0..self.verts.len() {
             self.schedule_edge(v);
             if self.verts[v].reflex {
@@ -135,23 +135,21 @@ impl StraightSkeleton {
                 self.recompute(v);
             }
         }
-        let mut budget = 64 * self.verts.len() + 1024;
+        // There are about as many events as corners.
+        let mut budget = 4 * self.verts.len() + 64;
         while let Some(e) = self.queue.pop() {
             if !self.is_valid(&e) {
                 continue;
             }
             budget -= 1;
             if budget == 0 {
-                return Err(LOST);
+                return Solid::default();
             }
             self.now = self.now.max(e.t);
             match e.what {
                 What::Edge { u, v } => self.edge_event(u, v),
                 What::Split { r, x, .. } => self.split_event(r, x),
             }
-        }
-        if self.verts.iter().any(|v| v.alive) {
-            return Err(LOST);
         }
         let vertex = self.merge_nodes();
         let cleaned = |loops: &[Vec<usize>], split| {
@@ -166,7 +164,7 @@ impl StraightSkeleton {
         }
         // A hole joined to the outline at a corner stays joined: apart, but touching, it would be filled in.
         self.mesh.fill(&cleaned(&self.floor, false), false);
-        Ok(self.mesh.build(true))
+        self.mesh.build(true)
     }
 
     /// The vertex of the mesh for each node: that of the highest one close by. Events a hair apart
@@ -269,8 +267,9 @@ impl StraightSkeleton {
 
     // --- events ---
 
+    /// What takes a vertex away gives its neighbours new ones.
     fn is_edge(&self, a: usize, b: usize) -> bool {
-        self.verts[a].alive && self.verts[b].alive && self.verts[a].next == b
+        self.verts[a].alive && self.verts[a].next == b
     }
     fn is_valid(&mut self, e: &Event) -> bool {
         match e.what {
@@ -483,7 +482,6 @@ impl StraightSkeleton {
                 fresh.push(z);
             }
         }
-        fresh.retain(|z| self.verts[*z].alive);
         let mut edges: Vec<usize> = fresh.iter().flat_map(|z| [self.verts[*z].prev, *z]).collect();
         edges.sort_unstable();
         edges.dedup();

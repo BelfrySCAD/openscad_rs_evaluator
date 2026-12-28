@@ -697,6 +697,12 @@ fn Roof__RoofOverPiecesAHairApart() {
     expect_roof(two, 80000.0 * r / 3.0, r, 1e-3);
 }
 
+// This gave up: "straight skeleton did not converge".
+#[test]
+fn Roof__StraightRoofIsTriedAgainTurnedALittle() {
+    expect_roof("polygon([[500,0],[500-1200*pow(2,-20),250+1200*pow(2,-20)],[-600*pow(2,-20),500-600*pow(2,-20)],[0,250],[500-1200*pow(2,-20),250],[750,750]]);", 2396434.0, 95.4914, 1e-4);
+}
+
 // Curves are cut into at most 2^12 pieces, whatever $fs asks for.
 #[test]
 fn Roof__VoronoiRoofOfAHugeOutlineStaysBounded() {
@@ -710,6 +716,11 @@ fn Roof__VoronoiRoofOfAHugeOutlineStaysBounded() {
 #[test]
 fn Roof__NearlyDegenerateOutlines() {
     for (outline, straight, voronoi) in [
+        (
+            "polygon([[500,500+1400*e],[750,250-1400*e],[250,750],[-700*e,750]]); polygon([[500,500],[750,250],[0,750]]);",
+            918903.0,
+            929009.0,
+        ),
         (
             "polygon([[1000+2*e,0],[0,1000+2*e],[500,1000],[0,500+2*e],[0,1000]]);",
             6101942.0,
@@ -742,6 +753,19 @@ fn Roof__NearlyDegenerateOutlines() {
             let volume = e.bodies[0].solid().volume();
             assert!((volume / expected - 1.0).abs() < 2e-3, "{method} {volume} {outline}");
         }
+    }
+}
+
+// The events of this one never end, however it is turned. Should it be drawn some day, then right:
+// the volume is the integral of the outline's area as it shrinks.
+#[test]
+fn Roof__StraightRoofIsRightOrSaysThatItIsNot() {
+    let e = eval_src(
+        "roof(method=\"straight\") polygon([[1+3*pow(2,-20),3],[2,3],[2+4*pow(2,-20),2],[4,4],[3,2],[3,4],[1+4*pow(2,-20),4+3*pow(2,-20)]]);",
+    );
+    match e.bodies.first() {
+        None => assert!(e.last_message().contains("roof: no roof could be made over this outline")),
+        Some(b) => assert!((b.solid().volume() - 0.560248).abs() < 1e-3),
     }
 }
 

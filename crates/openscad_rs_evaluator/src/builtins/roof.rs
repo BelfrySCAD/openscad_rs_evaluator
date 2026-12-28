@@ -677,7 +677,7 @@ fn weld_contours(mut contours: Contours) -> Contours {
 ///
 /// Both methods sometimes lose their way where much almost coincides, or where edges are a hair off one
 /// line. Turned, the outline is rounded in another way and swept in another order, so that is tried next.
-fn roof_over(section: &Section, voronoi: bool, build: impl Fn(&Contours, f64) -> Result<Solid, String>) -> Result<Solid, String> {
+fn roof_over(section: &Section, voronoi: bool, build: impl Fn(&Contours, f64) -> Solid) -> Solid {
     let (mut contours, to_grid) = grid_contours(section);
     // Edges that cross or overlap are too much for the diagram. Nor may an edge run through the end of
     // another: a corner where the outline touches itself stays on both sides.
@@ -691,9 +691,9 @@ fn roof_over(section: &Section, voronoi: bool, build: impl Fn(&Contours, f64) ->
         contours = welded;
     }
     if contours.is_empty() {
-        return Ok(Solid::default());
+        return Solid::default();
     }
-    let mut body = build(&contours, 1.0 / to_grid)?;
+    let mut body = build(&contours, 1.0 / to_grid);
     for degrees in (37..360).step_by(37).map(f64::from) {
         if !body.is_empty() {
             break;
@@ -707,17 +707,17 @@ fn roof_over(section: &Section, voronoi: bool, build: impl Fn(&Contours, f64) ->
             *p = Vec2::new((p.x * x - p.y * y).round(), (p.x * y + p.y * x).round());
         }
         drop_straight(&mut turned);
-        body = build(&turned, 1.0 / SHRINK / to_grid)?.rotate(0.0, 0.0, -degrees).into();
+        body = build(&turned, 1.0 / SHRINK / to_grid).rotate(0.0, 0.0, -degrees).into();
     }
-    Ok(body)
+    body
 }
-fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
+fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Solid {
     roof_over(section, true, |c, to_world| {
-        Ok(VoronoiRoof::build(c, to_world, larger(fa, 0.01), larger(fs, 0.01)).unwrap_or_default())
+        VoronoiRoof::build(c, to_world, larger(fa, 0.01), larger(fs, 0.01)).unwrap_or_default()
     })
 }
-fn straight_roof(section: &Section) -> Result<Solid, String> {
-    roof_over(section, false, |c, to_world| StraightSkeleton::new(c, to_world).build().map_err(str::to_string))
+fn straight_roof(section: &Section) -> Solid {
+    roof_over(section, false, |c, to_world| StraightSkeleton::new(c, to_world).build())
 }
 
 // --- the builtin ---
@@ -768,7 +768,6 @@ pub fn generate_roof(
     } else {
         voronoi_roof(&section, number("fa"), number("fs"))
     };
-    let body = body.map_err(|e| ev.error(&format!("roof: {e}"), node))?;
     if body.is_empty() {
         let text = "roof: no roof could be made over this outline, so nothing is drawn; parts of it may be too thin, too close together or too far from the origin";
         ev.warn(text, Some(&node.position));
@@ -812,7 +811,7 @@ mod tests {
         assert_eq!(grid_contours(&closed).0, [at(&[(0., 0.), (one, 0.), (one, one)])]);
         let line = flat(&[(0., 0.), (1., 0.)]);
         assert!(grid_contours(&line).0.is_empty());
-        assert!(voronoi_roof(&line, 12.0, 2.0).unwrap().is_empty());
-        assert!(straight_roof(&line).unwrap().is_empty());
+        assert!(voronoi_roof(&line, 12.0, 2.0).is_empty());
+        assert!(straight_roof(&line).is_empty());
     }
 }
