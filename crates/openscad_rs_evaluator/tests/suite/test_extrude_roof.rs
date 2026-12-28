@@ -169,6 +169,28 @@ fn LinearExtrude__BadSlicesWarnAndLeaveTheCountToTheDiscretizer() {
     }
 }
 
+// As OpenSCAD 2026.11-RC1, in volume and vertex for vertex: each axis by itself, twisted (51.633
+// before) or not (a mesh with open edges before).
+#[test]
+fn LinearExtrude__ANegativeScaleCountsAsZero() {
+    let body = |args: &str| {
+        eval_src(&format!("linear_extrude(height=10, {args}) square(4);")).bodies.remove(0).body.unwrap()
+    };
+    assert_near!(body("scale=-1, twist=40").volume(), 53.4057, 1e-3);
+    assert_near!(body("scale=[1,-1]").volume(), 80.0, 1e-6);
+    assert_eq!(body("scale=[1,-1]").num_vert(), 51);
+    for (below, zero) in [
+        ("scale=[1,-1]", "scale=[1,0]"),
+        ("scale=[-2,1]", "scale=[0,1]"),
+        ("scale=[-1,-2]", "scale=0"),
+        ("scale=-1, twist=40", "scale=0, twist=40"),
+        ("scale=[-.5,2], twist=90", "scale=[0,2], twist=90"),
+    ] {
+        assert_near!(body(below).volume(), body(zero).volume(), 1e-9);
+        assert_eq!(body(below).num_tri(), body(zero).num_tri(), "{below}");
+    }
+}
+
 #[test]
 fn LinearExtrude__ArgumentsArePositionalInUpstreamsOrder() {
     // height, v, scale, center, twist, slices, segments
@@ -616,6 +638,40 @@ fn Roof__VoronoiRoofIgnoresFarVoronoiVertices() {
 fn Roof__VoronoiRetriesWhereTheBuilderFails() {
     expect_voronoi_roof("union() { polygon([[0.7, -0.7], [2.1, -0.7], [2.1, 0.0], [0.7, 0.0]]); polygon([[2.1, -0.7], [2.8, -0.7], [2.8, 0.7], [2.1, 0.7]]); polygon([[2.8, -1.4], [4.2, -1.4], [4.2, 0.7], [2.8, 0.7]]); }",
                       1.3513906, 0.820101, 1e-5);
+}
+
+// A step far shorter than the edges beside it: outside the outline, the curve between its corner and
+// the edge across it is 10^5 times as long as the outline, and was cut into pieces all the same.
+#[test]
+fn Roof__VoronoiRoofOverATinyStepStaysBounded() {
+    expect_voronoi_roof("polygon([[0,0],[500,0],[500,.0012],[1000,.0012],[1000,1000],[0,1000]]);", 1.66666e8, 500.0, 1e-3);
+    // Two squares a hairline apart: 2 (1000 500^2/4 - 500^3/12).
+    let two = 2.0 * 500.0 * 500.0 / 4.0 * (1000.0 - 500.0 / 3.0);
+    expect_voronoi_roof("union() { square([500,1000]); translate([500.0012,.0012]) square([500,1000]); }", two, 250.0, 1e-3);
+}
+
+// An outline touching itself at a point on one of its straight sides: each drew nothing, as the point
+// was a corner on one side of the touch only. The volumes are the integral of the distance to the
+// outline, on a grid.
+#[test]
+fn Roof__VoronoiRoofOfAnOutlineTouchingItself() {
+    // A square hole pinching off the tip of a diamond.
+    expect_voronoi_roof("difference() { circle(10,$fn=4); translate([8.5,-.5]) square(1); }", 469.020, 7.07107, 1e-4);
+    // Four of them.
+    expect_voronoi_roof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.867, 7.07107, 2e-4);
+    // One triangle's tip against another's side.
+    expect_voronoi_roof("union() { polygon([[8,0],[2,5],[6,5]]); polygon([[3,5],[2,8],[8,6]]); }", 6.80221, 1.16310, 1e-5);
+}
+
+// The corners of holes against the outline were collisions before the front had moved, and it could
+// lose its way.
+#[test]
+fn Roof__StraightRoofOfHolesTouchingTheOutline() {
+    expect_roof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.552404, 7.0710678, 1e-6);
+    // Corners of the hole and the outline in one place.
+    expect_roof("difference() { square(10); polygon([[10,1],[9,9],[9,0]]); polygon([[3,7],[4,0],[6,4]]); }", 69.398916, 2.636039, 1e-6);
+    // Holes touching a side with a corner: the floor under them must not be filled in either.
+    expect_roof("difference() { square(10); polygon([[7,5],[0,7],[9,8]]); translate([4,9]) square([2,1]); }", 78.824202, 3.0098076, 1e-6);
 }
 
 #[test]

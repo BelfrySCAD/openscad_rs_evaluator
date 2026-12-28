@@ -45,6 +45,21 @@ pub fn is_geometry_statement(n: &Node) -> bool {
     n.kind() != NodeKind::Assignment && !is_declaration(n)
 }
 
+/// Whether a function or module declaration sits in a module.
+pub fn declared_in_module(decl: &Node, scopes: &ScopeTable) -> bool {
+    scopes.get(decl).is_some_and(|s| scopes.parent(s).is_some())
+}
+/// A reference to a function or module declared in a module keeps the variables visible in `ctx`,
+/// as a literal written there would.
+pub(crate) fn bind_reference(v: Value, ctx: &EvalContext) -> Value {
+    let Value::Closure(c) = &v else { return v };
+    let nested = c.decl.as_ref().or(c.module_decl.as_ref()).is_some_and(|d| declared_in_module(d, &ctx.scopes.borrow()));
+    if !nested {
+        return v;
+    }
+    Value::Closure(Rc::new(Closure { captured_let: Some(ctx.let_.open_child(false)), ..(**c).clone() }))
+}
+
 /// Whether the call is children() with a `separate` argument.
 pub fn is_separating_children_call(stmt: &Node) -> bool {
     let Some(call) = stmt.cast::<ModularCall>() else { return false };
@@ -68,35 +83,30 @@ fn children_index_call(origin: &NodeRef, index: usize) -> NodeRef {
 impl Evaluator {
     // --- binding ---
 
-    /// Which parameter each value goes to, with OpenSCAD's warnings.
+    /// Which parameter the next value goes to, if any, and OpenSCAD's warning about it.
     fn bind_one(
-        &mut self,
         params: &[Typed<ParameterDeclaration>],
         state: &mut Binding,
         name: Option<&SharedString>,
-        pos: Option<&Position>,
-    ) -> Option<SharedString> {
+    ) -> (Option<SharedString>, Option<String>) {
         if let Some(name) = name {
             let w = state.tracker.named(name, declares_param(params, name));
-            self.warn_named_arg(w, name, pos);
-            return Some(name.clone());
+            return (Some(name.clone()), w.message(name));
         }
         while state.next < params.len() && state.bound.has(&params[state.next].name.name) {
             state.next += 1;
         }
         let to = params.get(state.next).map(|p| p.name.name.clone());
         state.next += 1;
-        match &to {
-            Some(p) => state.tracker.positional(p),
-            None if !state.warned_extra => {
-                self.warn(TOO_MANY_POSITIONAL, pos);
-                state.warned_extra = true;
-            }
-            None => {}
+        if let Some(p) = &to {
+            state.tracker.positional(p);
+            return (to, None);
         }
-        to
+        let first = !std::mem::replace(&mut state.warned_extra, true);
+        (None, first.then(|| TOO_MANY_POSITIONAL.into()))
     }
-    /// The arguments of a call, evaluated and bound. One too many is not evaluated.
+    /// The arguments of a call, evaluated and bound. All are evaluated, even one too many, before
+    /// any is warned about.
     pub fn bind_args(
         &mut self,
         params: &[Typed<ParameterDeclaration>],
@@ -104,11 +114,17 @@ impl Evaluator {
         ctx: &EvalContext,
     ) -> EvalResult<BoundArgs> {
         let mut state = Binding::default();
+        let mut warnings = vec![];
         for a in arguments {
-            if let Some(name) = self.bind_one(params, &mut state, arg_name(a), Some(&a.position)) {
-                let v = self.eval_expr(arg_expr(a), ctx)?;
+            let (to, warning) = Self::bind_one(params, &mut state, arg_name(a));
+            warnings.extend(warning.map(|w| (w, a)));
+            let v = self.eval_expr(arg_expr(a), ctx)?;
+            if let Some(name) = to {
                 state.bound.set(&name, v);
             }
+        }
+        for (w, a) in warnings {
+            self.warn(&w, Some(&a.position));
         }
         Ok(state.bound)
     }
@@ -120,7 +136,11 @@ impl Evaluator {
     ) -> BoundArgs {
         let mut state = Binding::default();
         for (name, v) in args {
-            if let Some(name) = self.bind_one(params, &mut state, name.as_ref(), pos) {
+            let (to, warning) = Self::bind_one(params, &mut state, name.as_ref());
+            if let Some(w) = warning {
+                self.warn(&w, pos);
+            }
+            if let Some(name) = to {
                 state.bound.set(&name, v);
             }
         }
@@ -371,7 +391,7 @@ impl Evaluator {
         if let Some(decl) = &c.decl {
             let f = decl.as_::<FunctionDeclaration>();
             let bound = self.bind_values(&f.parameters, args, pos);
-            return self.call_function(&f.name.name, decl, None, bound, ctx, call);
+            return self.call_function(&f.name.name, decl, c.captured_let.as_ref(), bound, ctx, call);
         }
         match &*c.builtin {
             "object" => return Ok(fb::merge_object_args(self, &args, pos)),
@@ -424,7 +444,7 @@ impl Evaluator {
         if found.is_none() {
             self.warn(&format!("function_ref(): no function named '{name}'"), pos);
         }
-        found.map_or(Value::Undef, Value::Closure)
+        found.map_or(Value::Undef, |f| bind_reference(Value::Closure(f), ctx))
     }
     pub(crate) fn eval_module_ref(
         &mut self,
@@ -442,7 +462,7 @@ impl Evaluator {
         if found.is_none() {
             self.warn(&format!("module_ref(): no module named '{name}'"), pos);
         }
-        found.map_or(Value::Undef, Value::Closure)
+        found.map_or(Value::Undef, |f| bind_reference(Value::Closure(f), ctx))
     }
     /// parent_module(idx): 0 is the running module.
     pub(crate) fn parent_module_name(&self, idx: i32) -> Value {

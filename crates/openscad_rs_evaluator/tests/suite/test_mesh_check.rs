@@ -199,6 +199,19 @@ fn MeshRepair__WeldsSplitVerticesThatWereFakingAHole() {
     assert_eq!(check_mesh(&fixed).boundary_edges, 0);
 }
 
+// Faces that fill a hole count towards the volume of the piece they close, not of the first one.
+#[test]
+fn MeshRepair__FillsAHoleInALaterPiece() {
+    let mut m = tetra();
+    m.vert_properties.extend([5.0, 0.0, 0.0, 6.0, 0.0, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0]);
+    m.tri_verts.extend([4, 6, 5, 4, 5, 7, 5, 6, 7]); // no [4, 7, 6]
+    let (out, r) = repair_mesh(&m, DEFAULT_WELD_TOLERANCE);
+    assert_eq!(r.filled_holes, 1);
+    assert_eq!(r.reversed_faces, 0);
+    assert!(check_mesh(&out).ok(), "{}", check_mesh(&out).summary());
+    assert!((signed_volume(&out) - 1.0 / 3.0).abs() < 1e-6);
+}
+
 #[test]
 fn MeshRepair__RewindsAReversedFace() {
     let mut m = tetra();
@@ -344,6 +357,44 @@ fn SliverStrip__ANeedleIsRemovedWithoutSplittingAnything() {
     assert_eq!(d.degenerate_faces, 0);
     assert_eq!(d.boundary_edges, 0);
     assert!(d.manifold());
+}
+
+// A pyramid whose apex is a vertex of its own for each side, with a needle between each side and
+// the next. All of those vertices must become one, whatever order the needles come in: a corner
+// folded a second time used to forget the first, and a chain of more than 8 was given up on.
+#[test]
+fn SliverStrip__AnApexOfManyCoincidentVerticesBecomesOne() {
+    // `apex` says which copy each side has.
+    let check = |apex: &[u32]| {
+        let n = apex.len() as u32;
+        let mut m = build(&[], &[]);
+        for i in 0..n {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / n as f32).sin_cos();
+            m.vert_properties.extend([c, s, 0.0]);
+        }
+        m.vert_properties.extend([0.0, 0.0, 1.0].repeat(apex.len()));
+        let top = |i: u32| n + apex[i as usize];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            m.tri_verts.extend([i, j, top(i)]);
+            m.tri_verts.extend([j, top(j), top(i)]); // the needle
+            if i > 1 {
+                m.tri_verts.extend([0, i, i - 1]); // the base
+            }
+        }
+        // The needles' third edges close the hole at the apex.
+        (2..n).for_each(|i| m.tri_verts.extend([top(0), top(i - 1), top(i)]));
+        assert!(check_mesh(&m).manifold(), "{}", check_mesh(&m).summary());
+        let d = check_mesh(&strip_slivers(&m).0);
+        assert_eq!((d.boundary_edges, d.degenerate_faces), (0, 0), "{apex:?}: {}", d.summary());
+    };
+    // Every order of five.
+    for mut k in 0..120 {
+        let mut left = vec![0, 1, 2, 3, 4];
+        let order: Vec<u32> = (1..=5).rev().map(|n| { let i = k % n; k /= n; left.remove(i) }).collect();
+        check(&order);
+    }
+    check(&[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
 }
 
 // Three copies of one position is TWO welds, not one, and the survivor is the
@@ -578,6 +629,9 @@ fn MeshCheck__WeldPointsExactAndAcrossCellBoundaries() {
     // Tolerance 0.1: x=0.049 rounds into cell 0 and leans toward cell 1,
     // where a point within reach (1/320) on every axis welds to it and one
     // out of reach on any single axis does not.
+    // Too far out for a grid cell to have a number: only equal points weld.
+    let far = [0.0, 0.0, 0.0, 0.0, 0.0, 2e13, 0.0, 0.0, 3e13, 0.0, 0.0, 1e300, 0.0, 0.0, 2e13, 0.0, 0.0, -1e300];
+    assert_eq!(weld_points(&far, 6, 3, 1e-6), [0, 1, 2, 3, 1, 5]);
     let weld_two = |p: [f64; 6]| weld_points(&p, 2, 3, 0.1);
     assert_eq!(weld_two([0.049, 0.0, 0.0, 0.051, 0.0, 0.0]), [0, 0]);
     assert_eq!(weld_two([0.049, 0.0, 0.0, 0.055, 0.0, 0.0]), [0, 1]);

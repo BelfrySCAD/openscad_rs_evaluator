@@ -327,8 +327,10 @@ impl Evaluator {
     pub(crate) fn hooked(&self) -> bool {
         self.hooks.debug.is_some() || self.hooks.error_break.is_some()
     }
+    /// Nothing will ever draw what is being built, nor does a cache keep it: where it came from and
+    /// what colours it has are not worked out.
     pub fn measuring(&self) -> bool {
-        self.measuring
+        self.measuring && self.cache.is_none()
     }
     pub fn active_declaration_count(&self) -> usize {
         self.active_decls.len()

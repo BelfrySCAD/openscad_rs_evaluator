@@ -106,13 +106,14 @@ pub struct OscRange {
 }
 
 impl OscRange {
-    /// Yields nothing: a zero step, a direction that disagrees with the bounds, or a NaN.
+    /// Has no elements: a direction that disagrees with the bounds, or a NaN. A zero step counts
+    /// as ascending, as in OpenSCAD: `[5:0:0]` has none, `[0:0:0]` one and `[0:0:5]` too many,
+    /// though a loop over any of them yields nothing.
     pub fn is_empty(&self) -> bool {
-        self.start.is_nan()
-            || self.step.is_nan()
-            || self.end.is_nan()
-            || self.step == 0.0
-            || (self.end - self.start) / self.step < -1e-10
+        if self.start.is_nan() || self.step.is_nan() || self.end.is_nan() {
+            return true;
+        }
+        if self.step == 0.0 { self.start > self.end } else { (self.end - self.start) / self.step < -1e-10 }
     }
 }
 /// Two empty ranges are equal whatever their bounds, as in OpenSCAD. BOSL2 relies on it: its

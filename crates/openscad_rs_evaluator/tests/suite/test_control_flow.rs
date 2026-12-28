@@ -415,6 +415,15 @@ fn Echo__FormatsEveryKindOfExpressionInAFunctionLiteral() {
          "ECHO: function(x) [each (x), for(i = x) (each (i))]"),
         ("echo(function(x) [for (i = [0 : x]) let(j = i * i) j]);",
          "ECHO: function(x) [for(i = [0 : x]) (let(j = (i * i)) j)]"),
+        // A let is wrapped around a clause, not around a plain value.
+        ("echo(function(x) [for (i = [0:x]) let(a = i) if (a > 0) a]);",
+         "ECHO: function(x) [for(i = [0 : x]) (let(a = i) (if((a > 0)) (a)))]"),
+        ("echo(function(x) [let(a = 1) let(b = 2) each a]);",
+         "ECHO: function(x) [let(a = 1) (let(b = 2) (each (a)))]"),
+        ("echo(function(x) [for (i = 0; i < x; i = i + 1) let(a = i) for (j = a) j]);",
+         "ECHO: function(x) [for(i = 0;(i < x);i = (i + 1)) let(a = i) (for(j = a) (j))]"),
+        ("echo(function(x) [let(a = 1) let(b = 2) a]);",
+         "ECHO: function(x) [let(a = 1) let(b = 2) a]"),
         ("echo(function(x) /* note */ x);",
          "ECHO: function(x) x"),
     ];
@@ -694,6 +703,15 @@ fn ListComprehension__ZeroStepRangeIterationYieldsNothing() {
     assert!(var_value(&r, "x").as_list().unwrap().is_empty());
 }
 
+// Checked against OpenSCAD: a zero step makes an empty range, equal to any
+// other, only when it starts past its end.
+#[test]
+fn ExprEvalComparison__ZeroStepRangeIsEmptyOnlyWhenItStartsPastItsEnd() {
+    let code = "echo([0:0:5] == [5:1:0], [0:0:0] == [5:1:0], [5:0:0] == [5:1:0], [0:0:5] == [0:0:5],
+                     [0:0:5] == [1:0:6], [0:0:1/0] == [0:0:1/0], [0:0:0] == [0:0:0]);";
+    assert_eq!(run_script(code).last_message(), "ECHO: false, false, true, true, false, true, true");
+}
+
 #[test]
 fn Echo__FormatsZeroStepRangeValue() {
     let captured = run_script("echo([1:0:5]);").last_message();
@@ -707,6 +725,30 @@ fn ExprEvalFunctionCall__CallingANonFunctionVariableWarnsAndIsUndef() {
     assert!(var_value(&r, "y").is_undef());
     assert!(!(warnings.is_empty()));
     assert!(warnings.last().unwrap().contains("Ignoring unknown function 'x'"));
+}
+
+// Checked against OpenSCAD: a callee that is not a name is described by its type.
+#[test]
+fn ExprEvalFunctionCall__CallingAComputedNonFunctionNamesItsType() {
+    let code = "echo((5)(4), (undef)(4), (\"a\")(4), (true)(4), ([1])(4), ([0:1])(4), (object(a=1))(4));
+                function f(q) = q ? 3 : [1, 2][0](1);
+                echo(f(false), (5)(1)(2));";
+    let out: Vec<String> =
+        run_script(code).messages().iter().map(|m| m.split(" in file ").next().unwrap().into()).collect();
+    assert_eq!(out, [
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on undefined",
+        "WARNING: Can't call function on string",
+        "WARNING: Can't call function on bool",
+        "WARNING: Can't call function on vector",
+        "WARNING: Can't call function on range",
+        "WARNING: Can't call function on object",
+        "ECHO: undef, undef, undef, undef, undef, undef, undef",
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on undefined",
+        "ECHO: undef, undef",
+    ]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::evaluator::{apply_index, Evaluator, MemberUse};
 use crate::function_builtins as fb;
 use crate::list::ListBuilder;
 use crate::scope_trail::TrailView;
-use crate::user_calls::UserCallHandle;
+use crate::user_calls::{bind_reference, UserCallHandle};
 use crate::value::*;
 use openscad_rs_parser::*;
 use std::rc::Rc;
@@ -394,8 +394,8 @@ fn may_call_out(op: Op) -> bool {
         op,
         PushConst | PushBool | LoadLocal | StoreLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
             | BuildList | AccumOpen | AccumAppendOne | AccumAppendEach | AccumClose | AccumMergeEach | IterNext
-            | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | OpenExprScope | CloseExprScope
-            | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
+            | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | BindReference | OpenExprScope
+            | CloseExprScope | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
             | Cover | CheckIterLimit | CallFnTail | CallDynamicTail
     )
 }
@@ -465,9 +465,11 @@ fn run(ev: &mut Evaluator, f: &mut Box<VmFrame>, base: usize) -> EvalResult<Valu
     }
 }
 
-/// A debugger stops once per line, and again when a loop comes round to it.
+/// A debugger stops once per line, and again when a loop comes round to it. A call or a ternary on the
+/// line where its statement stopped is no stop of its own. The body of a function has no statement.
 fn statement_stop(ev: &mut Evaluator, f: &mut VmFrame, chunk: &CompiledChunk, ins: &Instruction) -> EvalResult<()> {
-    let mut came_round = f.pc <= f.stop_pc;
+    let function_body = chunk.self_decl.is_some() && !chunk.is_module && f.code.is_none();
+    let mut came_round = f.stop_line >= 0 && f.pc <= f.stop_pc;
     f.stop_pc = f.pc;
     let mut site = usize::try_from(ins.stop_site).ok();
     while let Some(s) = site.map(|i| &chunk.stop_sites[i]) {
@@ -476,9 +478,11 @@ fn statement_stop(ev: &mut Evaluator, f: &mut VmFrame, chunk: &CompiledChunk, in
         if line == f.stop_line && !came_round {
             continue;
         }
+        let call_site = matches!(s.node.kind(), NodeKind::PrimaryCall | NodeKind::TernaryOp);
+        let call_site = call_site && !came_round && !function_body;
         f.stop_line = line;
         came_round = false;
-        ev.check_debug(&s.node, f.ctx(), false, false, s.node.kind() == NodeKind::PrimaryCall)?;
+        ev.check_debug(&s.node, f.ctx(), false, false, call_site)?;
     }
     Ok(())
 }
@@ -539,6 +543,10 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let what = if ins.b != 0 { "module" } else { "function" };
             ev.warn(&format!("Ignoring unknown {what} '{}'", chunk.names[a]), pos);
             f.stack.push(Value::Undef);
+        }
+        Op::BindReference => {
+            let v = bind_reference(f.pop(), f.ctx());
+            f.stack.push(v);
         }
         Op::LoadDyn => {
             let name = &chunk.names[a];
@@ -711,6 +719,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             }
         }
         Op::ProfileTimeStart => {
+            let node = ins.pos.as_ref().expect("the profile_time()");
+            ev.warn_unexpected_args(&["label"], &node.as_::<ArgsBody>().arguments, None);
             let args = f.stack.split_off(f.stack.len() - ins.b as usize);
             let given = [ins.a, ins.c].into_iter().filter_map(|i| args.get(usize::try_from(i).ok()?));
             let label = given.clone().find(|v| !v.is_undef()).cloned();
@@ -761,7 +771,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let node = &chunk.native_statements[a];
             let ctx = at_statement(f.ctx(), node);
             ev.check_debug(node, &ctx, false, false, false)?;
-            ev.warn_unexpected_builtin_args(node);
             let rands_before = ev.rands_calls;
             let (args, inner) = resolve_call_args(ev, &Call::new(node.clone()), &ctx)?;
             if let Some(forward) = ev.prepare_children(&args, &inner, Some(&node.position))? {
@@ -776,7 +785,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::PushBuiltinWrap => {
             let site = &chunk.wraps[a];
             let rands_before = ev.rands_calls;
-            ev.warn_unexpected_builtin_args(&site.node);
             let (params, inner) = wrap_params(ev, f, site)?;
             f.ctx_chain.extend(inner);
             ev.tree_stack.push(vec![]);
@@ -802,7 +810,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let site = &chunk.csg_wraps[a];
             let rands_before = ev.rands_calls;
             if site.has_args {
-                ev.warn_unexpected_builtin_args(&site.node);
                 let inner = resolve_call_args(ev, &Call::new(site.node.clone()), f.ctx())?.1;
                 f.ctx_chain.push(inner);
             }
@@ -882,6 +889,11 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::Cover => ev.cover_hit(&chunk.native_statements[a]),
         Op::CheckDebugStatement | Op::NativeCheckDebugExprLevel => {
             let expr_level = ins.op == Op::NativeCheckDebugExprLevel;
+            if !expr_level {
+                // A loop that came round to the statement did not come round within it.
+                f.stop_line = -1;
+                f.stop_pc = f.pc;
+            }
             ev.check_debug(&chunk.native_statements[a], f.ctx(), false, expr_level, false)?;
         }
         Op::StoreModuleVar => {
@@ -1011,10 +1023,12 @@ fn call_dynamic(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, 
     let callee = args.next().unwrap_or_default();
     let named = named_values(site, args);
     let Some(closure) = callee.as_closure() else {
-        if !site.name.is_empty() {
-            let text = format!("Ignoring unknown function '{}'", site.name);
-            shown(ev, f, |ev, _| ev.warn(&text, ins.position()));
-        }
+        let text = if site.name.is_empty() {
+            format!("Can't call function on {}", osc_type_name(&callee))
+        } else {
+            format!("Ignoring unknown function '{}'", site.name)
+        };
+        shown(ev, f, |ev, _| ev.warn(&text, ins.position()));
         f.stack.push(Value::Undef);
         return Ok(Step::Next);
     };

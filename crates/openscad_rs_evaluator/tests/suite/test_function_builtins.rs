@@ -655,6 +655,16 @@ fn BuiltinArgDiagnostics__NormAndCrossHaveTheirOwnMessages() {
 }
 
 #[test]
+fn BuiltinArgDiagnostics__HasKeyCountsItsArguments() {
+    for (args, found) in [("", 0), ("object(a=1)", 1), ("object(a=1), \"a\", \"b\"", 3)] {
+        let call = format!("has_key({args})");
+        let want = format!("WARNING: has_key() number of parameters does not match: expected 2, found {found}");
+        assert_eq!(expr_warnings(&call), [want]);
+        assert!(is_undef(ev_expr(&call, &mut Evaluator::default())));
+    }
+}
+
+#[test]
 fn BuiltinArgDiagnostics__HasKeyRejectsANonStringKeyAsUndef() {
     // This answered `false` before, which reads as "the key isn't there"
     // rather than "that isn't a key".

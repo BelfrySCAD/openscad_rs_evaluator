@@ -152,9 +152,11 @@ pub fn resolve_arg_list(
     Ok((args, inner))
 }
 
-/// The same for a builtin module: a positional argument skips a parameter named before it.
+/// The same for a builtin module, with the warnings about its arguments: a positional argument
+/// skips a parameter named before it.
 pub fn resolve_call_args(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalResult<(CallArgs, EvalContext)> {
     let (mut args, inner) = resolve_arg_list(ev, &call.arguments, ctx)?;
+    ev.warn_unexpected_builtin_args(call);
     if args.named.is_empty() || args.positional.is_empty() {
         return Ok((args, inner));
     }

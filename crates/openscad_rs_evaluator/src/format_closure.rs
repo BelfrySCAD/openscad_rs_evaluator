@@ -12,6 +12,15 @@ fn join_typed<T: NodeType>(items: &[Typed<T>]) -> String {
     join(items.iter().map(Typed::node))
 }
 
+/// A for, if or each, or a let around one. A let around a plain value is the ordinary let expression.
+fn is_clause(n: &Node) -> bool {
+    match &n.data {
+        D::ListCompLet(l) => n.kind() == NodeKind::ListCompFor || is_clause(&l.body),
+        D::ListCompCFor(_) | D::ListCompIf(_) | D::ListCompIfElse(_) | D::ListCompEach(_) => true,
+        _ => false,
+    }
+}
+
 pub fn format_function_literal(node: &Node) -> String {
     format_expression(node)
 }
@@ -48,10 +57,12 @@ pub fn format_expression(n: &Node) -> String {
             format!("{name}({}) {}", join(&e.arguments), f(&e.body))
         }
         D::ListComprehension(c) => format!("[{}]", join(&c.elements)),
-        // The bodies of for, if and each are wrapped on top of what they print themselves.
+        // The bodies of for, if and each are wrapped on top of what they print themselves, and so is
+        // a clause that is the body of a let.
         D::ListCompLet(l) if n.kind() == NodeKind::ListCompFor => {
             format!("for({}) ({})", join_typed(&l.assignments), f(&l.body))
         }
+        D::ListCompLet(l) if is_clause(&l.body) => format!("let({}) ({})", join_typed(&l.assignments), f(&l.body)),
         D::ListCompLet(l) => format!("let({}) {}", join_typed(&l.assignments), f(&l.body)),
         D::ListCompCFor(c) => format!(
             "for({};{};{}) {}",

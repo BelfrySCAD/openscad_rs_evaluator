@@ -395,6 +395,33 @@ fn DebugHooksVm__StopsOncePerVisitToALine() {
 }
 
 #[test]
+fn DebugHooksVm__ATernaryOnItsStatementsLineIsNotASecondStop() {
+    assert_eq!(line_at_depth("a = 1;\nb = a > 0 ? 1 : 2;\ncube(b);\n"), "1@0 2@0 3@0 ");
+    assert_eq!(line_at_depth("function f(x) = x;\nb = true ? false ? 1 : f(2) : 3;\n"), "2@0 1@1 ");
+    assert_eq!(line_at_depth("b = true ? echo(\"hi\") 1 : 2;\n"), "1@0 ");
+    // In arguments and a condition.
+    assert_eq!(line_at_depth("cube(true ? 1 : 2);\nif (true ? true : false)\n  cube(1);\n"), "1@0 2@0 3@0 ");
+    // On a line of its own it stops.
+    assert_eq!(line_at_depth("b =\n  true\n    ? 1 : 2;\n"), "1@0 2@0 ");
+    // Each time round a loop is one stop.
+    let code = "module m() {\n  for (i = [0:2]) {\n    b = i > 0 ? 1 : 2;\n    cube(1);\n  }\n}\nm();\n";
+    assert_eq!(line_at_depth(code), "7@0 2@1 2@1 3@1 4@1 2@1 3@1 4@1 2@1 3@1 4@1 ");
+}
+
+#[test]
+fn DebugHooksVm__ALineReachedAgainStopsAgainWithATernaryOnIt() {
+    // The loop comes back to its condition, on the statement's line.
+    let code = "a = [for (i = 0; i > 2 ? false : true; i = i + 1)\n  i];\n";
+    assert_eq!(line_at_depth(code), "1@0 1@0 1@0 1@0 1@0 ");
+    let code = "function n() = 3;\na = [for (i = 0; i < n(); i = i + 1)\n  i];\n";
+    assert_eq!(line_at_depth(code), "2@0 2@0 1@1 2@0 1@1 2@0 1@1 2@0 1@1 ");
+    // Each call of a one-line function stops in it, whatever the last did.
+    let code = "function f(n) = n > 0 ? [for (i = [0:n]) i] : 0;\nx = f(1);\ny = f(0);\n";
+    assert_eq!(line_at_depth(code), "2@0 1@1 1@1 3@0 1@1 ");
+    assert_eq!(line_at_depth("function f(n) = n > 0 ? 1 + f(n - 1) : 0;\nx = f(2);\n"), "2@0 1@1 1@2 1@3 ");
+}
+
+#[test]
 fn DebugHooksVm__ShowsCompiledLocalsWhileTheyAreInScope() {
     let code = "function f(a, b) =\n  let(c = a + b)\n  [for (i = [0:1]) c * i][1];\nx = f(1, 2);\n";
     let stops = record_vm_stops(code);
@@ -406,6 +433,25 @@ fn DebugHooksVm__ShowsCompiledLocalsWhileTheyAreInScope() {
     assert_eq!(stops[1].locals, locals(&[("a", "1"), ("b", "2")]));
     assert_eq!(stops[2].line, 3);
     assert_eq!(stops[2].locals, locals(&[("a", "1"), ("b", "2"), ("c", "3"), ("i", "0")]));
+}
+
+// Once the parameter has its value, a variable of its default is gone.
+#[test]
+fn DebugHooksVm__ADefaultsOwnVariableIsNotALocalOfTheFunction() {
+    let (frames, to) = shared();
+    let options = with_hook(move |s| {
+        if s.line == 1 {
+            *to.borrow_mut() = (s.frames)();
+        }
+        DebugAction::default()
+    });
+    let code = "function g(q) = q;\nfunction f(b = let(t = 5) t + 1) =\n  let(c = b) g(c) + 1;\ny = f();\n";
+    run(code, options).1.unwrap();
+    let frames = frames.borrow();
+    assert!(frames.len() >= 2);
+    assert_eq!(fmt_value(&frames[1].locals["b"]), "6");
+    assert_eq!(fmt_value(&frames[1].locals["c"]), "6");
+    assert!(!frames[1].locals.contains_key("t"));
 }
 
 #[test]

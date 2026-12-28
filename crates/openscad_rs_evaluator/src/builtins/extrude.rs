@@ -159,7 +159,8 @@ pub fn linear_extrude_params(ev: &mut Evaluator, call: &Call, ctx: &EvalContext)
             }
             [1.0; 2]
         }
-    };
+    }
+    .map(|s| s.max(0.0)); // below zero counts as zero, as in OpenSCAD
     let shear = |by: f64| Value::Num(if height > 0.0 { by / height } else { 0.0 });
     let mut params = CsgParams::from([
         ("height", Value::Num(height)),
@@ -227,7 +228,7 @@ pub fn generate_linear_extrude(
             *contour = disc.split_outline(contour, twist, (scale_x, scale_y), slices as u32, segments);
         }
     }
-    let mut body = if bent && scale_x >= 0.0 && scale_y >= 0.0 && height > 0.0 {
+    let mut body = if bent && height > 0.0 {
         extrude_twisted(&polys, height, slices as usize, twist, scale)
     } else {
         Manifold::extrude(&polys, height, slices - 1, -twist, Vec2::new(scale_x, scale_y)).into()

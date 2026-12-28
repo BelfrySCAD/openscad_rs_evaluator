@@ -63,7 +63,7 @@ fn feature_level(name: &str) -> f64 {
 type Want = (&'static str, fn(&Value) -> bool);
 struct Check {
     /// Fewest, most, and how a warning says it.
-    count: Option<(usize, usize, &'static str)>,
+    count: (usize, usize, &'static str),
     types: &'static [Want],
 }
 const NUM: Want = ("number", |v| matches!(v, Value::Num(_)));
@@ -88,13 +88,13 @@ fn check_of(id: BuiltinFnId) -> Option<Check> {
         Rands => (3, 4, "3 or 4", &[NUM, NUM, NUM, NUM]),
         Search => (2, 4, "between 2 and 4", &[]),
         ParentModule => (0, 1, "1", &[NUM]),
-        HasKey => return Some(Check { count: None, types: &[OBJ, STR] }),
+        HasKey => (2, 2, "2", &[OBJ, STR]),
         SupportedFeature => (1, 1, "1", &[]),
         LinearSolve => (1, 2, "1 or 2", &[VEC]),
         IsUndef | IsNum | IsBool | IsString | IsList | IsFunction | IsObject | IsModule => (1, 1, "1", &[]),
         _ => return None,
     };
-    Some(Check { count: Some((min, max, text)), types })
+    Some(Check { count: (min, max, text), types })
 }
 fn warn_count(ev: &mut Evaluator, name: &str, expected: &str, found: usize, pos: Option<&Position>) {
     ev.warn(&format!("{name}() number of parameters does not match: expected {expected}, found {found}"), pos);
@@ -133,7 +133,8 @@ fn check_args(ev: &mut Evaluator, name: &str, id: BuiltinFnId, args: &CallArgs, 
     let Some(check) = check_of(id) else { return true };
     let given = args.positional_count();
     let count = given + args.named.len();
-    if let Some((_, _, text)) = check.count.filter(|(min, max, _)| count < *min || count > *max) {
+    let (min, max, text) = check.count;
+    if count < min || count > max {
         warn_count(ev, name, text, count, pos);
         return false;
     }

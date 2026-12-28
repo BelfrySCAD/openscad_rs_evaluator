@@ -112,6 +112,30 @@ fn UseStatement__MissingFileSilentlySkipped() {
     assert_eq!(e.bodies.len(), 1);
 }
 
+// Only what is missing is left out, as in OpenSCAD -- a file its include
+// includes counts too. (The main file's own missing include stays an error.)
+#[test]
+fn UseStatement__MissingIncludeInAUsedFileWarnsAndKeepsTheRest() {
+    let dir = Dir::new();
+    dir.write("incmid.scad", "include <does_not_exist_b.scad>\nfunction mid() = 2;\n");
+    dir.write(
+        "inclib.scad",
+        "function first() = 1;\ninclude <does_not_exist_a.scad>\ninclude <incmid.scad>\ninclude <incmid.scad>\n\
+         module zz() cube(mid());\n",
+    );
+    let e = eval_file(&dir.write(
+        "incmain.scad",
+        "use <inclib.scad>\nuse <inclib.scad>\necho(first(), mid());\nzz();\n",
+    ));
+    assert_eq!(e.echoed.len(), 3);
+    assert!(e.echoed[0].starts_with("WARNING: Can't find include file 'does_not_exist_a.scad'. in file "));
+    assert!(e.echoed[0].contains("inclib.scad, line 2"));
+    assert!(e.echoed[1].starts_with("WARNING: Can't find include file 'does_not_exist_b.scad'. in file "));
+    assert!(e.echoed[1].contains("incmid.scad, line 1"));
+    assert_eq!(e.echoed[2], "ECHO: 1, 2");
+    assert_eq!(e.bodies.len(), 1);
+}
+
 #[test]
 fn UseStatement__SyntaxErrorInUsedFileLogsAndContinues() {
     let dir = Dir::new();

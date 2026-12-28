@@ -59,3 +59,5 @@ A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_
 - `roof()` of an outline that crosses itself or has points a hair apart can come out in another way.
 - `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
 - `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap` has no Rust test: there is no such pool.
+- A string is always valid UTF-8: a byte of a source that is not becomes U+FFFD when it is read. So `ord()`
+  gives 65533 where C++ warns, and `BuiltinArgDiagnostics__OrdRejectsInvalidUtf8` has no Rust test.

@@ -494,3 +494,65 @@ fn ManifoldCache__AHitIsTheSameSolidNotAFloatRoundedCopy() {
         }
     }
 }
+
+/// The source line of each part of each drawn body.
+fn source_lines(e: &Evaluated) -> Vec<Option<i32>> {
+    let part_ids = |b: &ColoredBody| match &b.body {
+        Some(body) => body.get_mesh_gl(-1).run_original_id,
+        None => vec![b.section_id.unwrap_or(0)],
+    };
+    e.bodies.iter().flat_map(part_ids).map(|id| e.ev.id_to_node.get(&id).map(|n| n.position.line)).collect()
+}
+
+// What a render() expression measures is stored for the drawing to use, so it must be stored as if it
+// were drawn: which node made each part, and the colours of a merge.
+#[test]
+fn ManifoldCache__ShapesFirstBuiltByARenderExpressionMapToTheirOwnLines() {
+    for code in [
+        "x = render() { sphere(5); };\nsphere(5);\ntranslate([20,0,0])\nsphere(5);\n",
+        "sphere(5);\ntranslate([20,0,0])\nsphere(5);\nx = render() { sphere(5); };\n",
+        "sphere(5);\ntranslate([20,0,0])\nsphere(5);\necho(render() { sphere(5); }.volume);\n",
+        // The parts of one shape, and the same part twice in it.
+        "module m() { union() {\ncube(2);\ntranslate([9,0,0])\nsphere(1);\ntranslate([20,0,0])\nsphere(1);\n} }\n\
+         x = render_module(\"m\");\nm();\ntranslate([0,9,0]) m();\n",
+        "x = render() { square(5); };\nsquare(5);\ntranslate([20,0,0])\nsquare(5);\n",
+    ] {
+        let want = source_lines(&eval_src(code));
+        let cache = Arc::new(ManifoldCache::default());
+        for run in 0..3 {
+            assert_eq!(source_lines(&eval_src_with_cache(code, &cache)), want, "{code}run {run}");
+        }
+    }
+}
+
+#[test]
+fn ManifoldCache__AMergeFirstBuiltByARenderExpressionKeepsItsColours() {
+    for shape in [
+        "difference() { color(\"red\") cube(10); color(\"blue\") sphere(5); }",
+        "difference() { cube(10); sphere(5); }",
+    ] {
+        let code = format!("x = render() {{ {shape} }};\n{shape}");
+        let plain = distinct_colors(&eval_src(&code).bodies[0]);
+        let cached = eval_src_with_cache(&code, &Arc::new(ManifoldCache::default()));
+        assert_eq!(plain.len(), 2);
+        assert_eq!(distinct_colors(&cached.bodies[0]), plain, "{code}");
+    }
+}
+
+// A pause in the debugger builds what there is so far, into the same cache.
+#[test]
+fn ManifoldCache__ShapesFirstBuiltAtADebuggerPauseMapToTheirOwnLines() {
+    use openscad_rs_evaluator::debug_hooks::*;
+    let code = "sphere(5);\ntranslate([20,0,0])\nsphere(5);\ncube(1);\n";
+    let cache = Arc::new(ManifoldCache::default());
+    let hook: Rc<dyn Fn(&DebugStop) -> DebugAction> = Rc::new(|s| {
+        if s.line == 2 {
+            assert_eq!((s.generate_partial)().unwrap().len(), 1); // the first sphere
+        }
+        DebugAction::default()
+    });
+    let hooks = DebugHooks { debug: Some(hook), ..Default::default() };
+    let mut e = prepare(code, EvalOptions { hooks, cache: Some(cache.clone()), ..Default::default() });
+    e.ev.resolve_tree(&e.ast, &e.ctx).unwrap();
+    assert_eq!(source_lines(&eval_src_with_cache(code, &cache)), source_lines(&eval_src(code)));
+}

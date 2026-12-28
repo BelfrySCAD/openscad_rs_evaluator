@@ -140,6 +140,25 @@ fn Offset3D__FarFromTheOriginIsTheSame() {
 }
 
 #[test]
+fn Offset3D__ASolidInsideACavityIsKept() {
+    // Each void was taken out after all solids were joined, and with it whatever stood in it.
+    let cubes = |sizes: &[f64]| sizes.iter().map(|s| s.powi(3)).sum::<f64>();
+    let two = "{ difference() { cube(20,center=true); cube(10,center=true); } cube(4,center=true); }";
+    expect_vol(&format!("offset(delta=1) {two}"), cubes(&[22.0, 6.0]) - cubes(&[8.0]));
+    expect_vol(&format!("offset(delta=-1) {two}"), cubes(&[18.0, 2.0]) - cubes(&[12.0]));
+    let apart = vol("offset(r=1) difference() { cube(20,center=true); cube(10,center=true); }")
+        + vol("offset(r=1) cube(4,center=true);");
+    expect_vol(&format!("offset(r=1) {two}"), apart);
+    // It grows into the wall round it, and fills the cavity.
+    expect_vol(&format!("offset(delta=3.1) {two}"), cubes(&[26.2]));
+    // Hollow itself, with another solid in it.
+    let three = "{ difference() { cube(40,center=true); cube(30,center=true); } \
+                 difference() { cube(20,center=true); cube(10,center=true); } cube(4,center=true); }";
+    expect_vol(&format!("offset(delta=1) {three}"), cubes(&[42.0, 22.0, 6.0]) - cubes(&[28.0, 8.0]));
+    expect_vol(&format!("offset(delta=-1) {three}"), cubes(&[38.0, 18.0, 2.0]) - cubes(&[32.0, 12.0]));
+}
+
+#[test]
 fn Offset3D__FeatureLevel() {
     let e = eval_src("echo(supported_feature(\"offset-3d\"));");
     let out = e.messages();

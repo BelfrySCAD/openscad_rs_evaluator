@@ -3,6 +3,7 @@
 use crate::builtins::booleans::split_by_role;
 use crate::builtins::control::combine_bodies;
 use crate::call_args::*;
+use crate::colored_body::Rgba;
 use crate::csg_generate::DimRule;
 use crate::csg_node::CsgRef;
 use crate::eval_context::EvalContext;
@@ -13,7 +14,21 @@ use crate::mesh_check::check_mesh;
 use crate::value::Value;
 use crate::welded_union::union_welded;
 use openscad_rs_parser::*;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What the evaluator knows of where geometry came from.
+#[derive(Default)]
+struct Provenance {
+    id_to_node: FxHashMap<u32, NodeRef>,
+    id_to_color: FxHashMap<u32, Option<Rgba>>,
+    id_to_call_chain: FxHashMap<u32, Option<u32>>,
+    cache_producer: HashMap<Rc<str>, NodeRef>,
+    mint_log: Vec<(u32, CsgRef)>,
+    id_to_minter: FxHashMap<u32, CsgRef>,
+    preorder_nodes: Vec<CsgRef>,
+}
 
 fn geom(items: Vec<(&str, Value)>) -> Value {
     let mut all = vec![("_type".into(), "geom".into())];
@@ -116,9 +131,25 @@ impl Evaluator {
         r
     }
 
+    fn swap_provenance(&mut self, p: &mut Provenance) {
+        use std::mem::swap;
+        swap(&mut self.id_to_node, &mut p.id_to_node);
+        swap(&mut self.id_to_color, &mut p.id_to_color);
+        swap(&mut self.id_to_call_chain, &mut p.id_to_call_chain);
+        swap(&mut self.cache_producer, &mut p.cache_producer);
+        swap(&mut self.mint_log, &mut p.mint_log);
+        swap(&mut self.id_to_minter, &mut p.id_to_minter);
+        swap(&mut self.preorder_nodes, &mut p.preorder_nodes);
+    }
     pub(crate) fn measure_tree(&mut self, tree: &[CsgRef], node: &NodeRef) -> EvalResult<Value> {
         let pos = Some(&node.position);
-        self.generate_nodes(tree)?;
+        // What a cache keeps of this has to say what made each part, as if it were drawn. The tables
+        // of the drawing itself must not.
+        let mut own = Default::default();
+        self.swap_provenance(&mut own);
+        let run = self.generate_nodes(tree);
+        self.swap_provenance(&mut own);
+        run?;
         self.apply_dimension_rule(tree, DimRule::Group, false);
         let split = split_by_role(flatten_bodies(tree));
         if let (true, Some(raw)) =

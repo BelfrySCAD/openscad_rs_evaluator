@@ -27,6 +27,29 @@ fn ProfileTime__ExpressionFormWorksInsideAFunction() {
     assert!(msgs.iter().any(|m| m == "ECHO: v = 42"));
 }
 
+// As the statement form, and every other call: the last label counts, and a
+// repeated, unknown or surplus argument warns.
+#[test]
+fn ProfileTime__ExpressionFormReadsItsArgumentsAsTheStatementFormDoes() {
+    for (x, y, body) in [("x = ", "y = ", "3;"), ("", "", "cube(1);")] {
+        let msgs = echoes(&format!(
+            "{x}profile_time(label=\"a\", label=\"b\") {body} {y}profile_time(\"c\", 1, label=\"d\", zz=2) {body}"
+        ));
+        let warned: Vec<&str> =
+            msgs.iter().filter_map(|m| m.strip_prefix("WARNING: ")?.split(" in file ").next()).collect();
+        assert_eq!(warned, [
+            "argument \"label\" supplied more than once",
+            "Too many unnamed arguments supplied",
+            "argument \"label\" overrides positional argument",
+            "variable \"zz\" not specified as parameter",
+        ]);
+        let p = profile_lines(&msgs);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].contains("PROFILE: b: "));
+        assert!(p[1].contains("PROFILE: d: "));
+    }
+}
+
 #[test]
 fn ProfileTime__WithoutALabelItNamesTheLine() {
     let e = eval_src("\n\nx = profile_time() 1;");

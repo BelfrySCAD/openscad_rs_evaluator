@@ -233,6 +233,15 @@ fn RenderExpr__LeavesNoProvenanceEntriesBehind() {
 }
 
 #[test]
+fn RenderExpr__LeavesNoProvenanceEntriesBehindWithACache() {
+    let without = eval_src_with_cache("sphere(5);", &Default::default());
+    let code = "o = render() { color(\"red\") cube(10); sphere(5); };\nsphere(5);";
+    let with = eval_src_with_cache(code, &Default::default());
+    assert_eq!(with.ev.id_to_node.len(), without.ev.id_to_node.len());
+    assert_eq!(with.ev.id_to_color.len(), without.ev.id_to_color.len());
+}
+
+#[test]
 fn RenderExpr__RestoresItsInternalStateAfterAThrow() {
     // A throw inside the measured children must unwind the pushed
     // treeStack_ frame AND clear measuring_, or every later resolve

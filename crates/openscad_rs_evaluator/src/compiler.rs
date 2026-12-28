@@ -9,7 +9,7 @@ use crate::eval_error::ArgWarningTracker;
 use crate::evaluator::{assert_layout, function_reference, module_reference, undef_probe_target};
 use crate::function_builtins::BuiltinFnId;
 use crate::reassign::merge_reassignments;
-use crate::user_calls::{is_declaration, is_separating_children_call};
+use crate::user_calls::{declared_in_module, is_declaration, is_separating_children_call};
 use crate::value::{unescape_string_literal, Closure, Value};
 use openscad_rs_parser::*;
 use std::rc::Rc;
@@ -70,6 +70,7 @@ fn compile_function_like(
         let slot = if is_dyn { 0 } else { c.declare_local(&mut locals, name) };
         c.chunk.params.push(Param { name: name.clone(), slot, is_dyn });
     }
+    let end_of_params = c.chunk.num_slots;
     c.in_body = false;
     for p in params {
         if let Some(default) = &p.default_value {
@@ -84,7 +85,7 @@ fn compile_function_like(
     if self_decl.is_some() {
         c.mark_stop(0, body);
     }
-    c.close_slot_ranges(0, 0);
+    c.close_slots(0..end_of_params, 0); // Not the slots of the defaults, which follow.
     c.finish()
 }
 
@@ -277,12 +278,15 @@ impl<'a> Compiler<'a> {
     }
     /// The names declared since `first` go out of scope. They came into it when first stored.
     fn close_slot_ranges(&mut self, first: usize, start_pc: usize) {
+        self.close_slots(first..self.chunk.num_slots, start_pc);
+    }
+    fn close_slots(&mut self, slots: std::ops::Range<usize>, start_pc: usize) {
         if !self.in_body {
             return;
         }
         let names = &self.chunk.slot_names;
         self.chunk.slot_ranges.resize(names.len(), (-1, -1));
-        for i in first..names.len() {
+        for i in slots.start..slots.end.min(names.len()) {
             if names[i].is_empty() || self.chunk.slot_ranges[i].0 >= 0 {
                 continue;
             }
@@ -357,7 +361,13 @@ impl<'a> Compiler<'a> {
                 let is_module = node.kind() == NodeKind::ModuleReference;
                 let find = if is_module { module_reference } else { function_reference };
                 match find(&r.name, scope, self.table) {
-                    Some(f) => self.push_const(Value::Closure(f)),
+                    Some(f) => {
+                        let nested = f.decl.as_ref().or(f.module_decl.as_ref()).is_some_and(|d| declared_in_module(d, self.table));
+                        self.push_const(Value::Closure(f));
+                        if nested {
+                            self.emit(Op::BindReference, 0, 0);
+                        }
+                    }
                     None => {
                         let n = self.name(&r.name);
                         self.emit_at(Op::UnknownRef, n, is_module as usize, node);
@@ -365,12 +375,17 @@ impl<'a> Compiler<'a> {
                 }
             }
             NodeData::ModuleLiteral(_) => {
-                let up = |target: Option<NodeRef>, (name, slot)| UpvalueRef { target, slot, name, is_self: false };
-                let mut captures = vec![];
-                for level in &self.enclosing {
-                    captures.extend(level.locals.flatten().map(|l| up(level.decl.clone(), l)));
+                // Each name once, the innermost: one it shadows must not reach the literals around
+                // this one, which capture what it captures.
+                let mut captures: Vec<UpvalueRef> = vec![];
+                let own = Level { decl: self.self_decl.cloned(), locals };
+                for level in std::iter::once(&own).chain(self.enclosing.iter().rev()) {
+                    for (name, slot) in level.locals.flatten().collect::<Vec<_>>().into_iter().rev() {
+                        if !captures.iter().any(|c| c.name == name) {
+                            captures.push(UpvalueRef { target: level.decl.clone(), slot, name, is_self: false });
+                        }
+                    }
                 }
-                captures.extend(locals.flatten().map(|l| up(self.self_decl.cloned(), l)));
                 self.chunk.module_closures.push(ClosureSite { node: node.clone(), captures, capture_let: false });
                 self.emit_at(Op::MakeModuleClosure, self.chunk.module_closures.len() - 1, 0, node);
             }
@@ -441,10 +456,11 @@ impl<'a> Compiler<'a> {
                 }
                 NodeKind::ProfileTimeOp => {
                     a.arguments.iter().for_each(|x| self.expr(arg_expr(x), locals, false));
-                    let find = |f: &dyn Fn(&NodeRef) -> bool| a.arguments.iter().position(f).map_or(-1, |i| i as i32);
-                    let at = self.emit(Op::ProfileTimeStart, 0, a.arguments.len());
-                    self.out[at].a = find(&|x| arg_name(x).is_some_and(|n| *n == *"label"));
-                    self.out[at].c = find(&|x| arg_name(x).is_none());
+                    let index = |i: Option<usize>| i.map_or(-1, |i| i as i32);
+                    let at = self.emit_at(Op::ProfileTimeStart, 0, a.arguments.len(), node);
+                    // The last label, unless it is undef; then the first argument without a name.
+                    self.out[at].a = index(a.arguments.iter().rposition(|x| arg_name(x).is_some_and(|n| *n == *"label")));
+                    self.out[at].c = index(a.arguments.iter().position(|x| arg_name(x).is_none()));
                     // Not a tail call: the clock stops after it.
                     self.expr(&a.body, locals, false);
                     self.emit_at(Op::ProfileTimeEnd, 0, 0, node);
@@ -469,7 +485,7 @@ impl<'a> Compiler<'a> {
             compile_function_like(self.table, self.coverage, scope, Some(node), enclosing, &f.parameters, &f.body);
         // What the literal captures, and what literals within it capture from outside of it.
         let mut captures = inner.upvalues.clone();
-        for c in inner.closures.iter().flat_map(|site| &site.captures) {
+        for c in inner.closures.iter().chain(&inner.module_closures).flat_map(|site| &site.captures) {
             let known = |x: &UpvalueRef| same_node(&x.target, c.target.as_ref()) && x.slot == c.slot;
             if !same_node(&c.target, Some(node)) && !captures.iter().any(known) {
                 captures.push(c.clone());
@@ -478,16 +494,31 @@ impl<'a> Compiler<'a> {
         let code = inner.default_code.iter().chain([&inner.body]).flatten();
         let free: Vec<_> = code.filter(|i| i.op == Op::LoadFree).map(|i| &inner.names[i.a as usize]).collect();
         let has_free = !free.is_empty();
-        let capture_let = has_free
-            && (inner.closures.iter().any(|s| s.capture_let)
-                || free.iter().any(|name| !self.is_top_level_variable(name, scope)));
+        // A module literal in it opens its own capture from this one's.
+        let capture_let = !inner.module_closures.is_empty()
+            || inner.closures.iter().any(|s| s.capture_let)
+            || free.iter().any(|name| !self.is_top_level_variable(name, scope))
+            || inner.default_code.iter().chain([&inner.body]).flatten().any(|i| self.reaches_a_module(i, &inner));
         self.chunk.nested_literals.push((node.clone(), Rc::new(inner)));
-        if captures.is_empty() && !has_free {
+        if captures.is_empty() && !has_free && !capture_let {
             self.push_const(Value::Closure(Rc::new(Closure { node: Some(node.clone()), ..Default::default() })));
             return;
         }
         self.chunk.closures.push(ClosureSite { node: node.clone(), captures, capture_let });
         self.emit(Op::MakeClosure, self.chunk.closures.len() - 1, 0);
+    }
+    /// Whether it calls or references a function or module declared in a module, whose variables that
+    /// one reads. What function_ref() and its kin name is known only when they run.
+    fn reaches_a_module(&self, ins: &Instruction, chunk: &CompiledChunk) -> bool {
+        match ins.op {
+            Op::BindReference => true,
+            Op::CallFn | Op::CallFnTail => {
+                let site = &chunk.calls[ins.a as usize];
+                matches!(site.callee, Callee::RenderModule | Callee::FunctionRef | Callee::ModuleRef)
+                    || site.decl.as_ref().is_some_and(|d| declared_in_module(d, self.table))
+            }
+            _ => false,
+        }
     }
     fn is_top_level_variable(&self, name: &SharedString, scope: Option<ScopeId>) -> bool {
         let decl = scope.and_then(|s| self.table.lookup_variable(s, name));

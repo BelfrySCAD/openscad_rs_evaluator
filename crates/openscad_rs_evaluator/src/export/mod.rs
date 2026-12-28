@@ -173,7 +173,10 @@ pub fn export_model(path: &str, bodies: &[ColoredBody], opts: &ExportOptions) ->
             let tree = opts.csg_tree.ok_or("A .csg export needs the CSG tree the model was built from")?;
             return write_csg(path, tree);
         }
-        ".pdf" => return write_pdf(path, bodies, &opts.pdf),
+        ".pdf" => {
+            warnings.extend(write_pdf(path, bodies, &opts.pdf)?);
+            return Ok(warnings);
+        }
         ".dxf" => return write_dxf(path, bodies).map(|()| warnings),
         ".svg" => return write_svg(path, bodies, &opts.svg).map(|()| warnings),
         _ => {}

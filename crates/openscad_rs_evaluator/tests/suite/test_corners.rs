@@ -148,14 +148,15 @@ fn Corners__AModuleLiteralInTwoFunctionsSeesTheParametersOfBoth() {
     assert_near!(volume(&e), 24, 1e-9);
 }
 #[test]
-fn Corners__CallingWhatIsNoFunctionSaysNothing() {
-    assert_eq!(says("echo((5)(3)); echo([1][0](2));"), ["ECHO: undef", "ECHO: undef"]);
+fn Corners__CallingWhatIsNoFunctionSaysWhatItIs() {
+    let warning = "WARNING: Can't call function on number in file <string>, line 1";
+    assert_eq!(says("echo((5)(3)); echo([1][0](2));"), [warning, "ECHO: undef", warning, "ECHO: undef"]);
 }
 #[test]
 fn Corners__AFunctionPrintsItsDefaultsAndItsLists() {
     assert_eq!(
         says("echo(function(a=1,b) a); echo(function() [let(c=2) for(i=[1]) c]);"),
-        ["ECHO: function(a = 1, b) a", "ECHO: function() [let(c = 2) for(i = [1]) (c)]"]
+        ["ECHO: function(a = 1, b) a", "ECHO: function() [let(c = 2) (for(i = [1]) (c))]"]
     );
 }
 #[test]
@@ -277,9 +278,11 @@ fn Corners__ALibraryWithABadUseStillLoads() {
     assert_eq!(out[1], "ECHO: 3");
 }
 #[test]
-fn Corners__AUsedFileWithoutItsIncludeIsLeftOutInSilence() {
+fn Corners__AUsedFileWithoutItsIncludeKeepsTheRest() {
     let files = [("lib.scad", "include <nope.scad>\nfunction q()=1;")];
-    assert_eq!(said(&files, "use <lib.scad>\necho(1);"), ["ECHO: 1"]);
+    let out = said(&files, "use <lib.scad>\necho(q());");
+    assert!(out[0].starts_with("WARNING: Can't find include file 'nope.scad'. in file "), "{out:?}");
+    assert_eq!(out[1], "ECHO: 1");
 }
 #[test]
 fn Corners__ALibraryWithoutItsIncludeEndsTheRun() {

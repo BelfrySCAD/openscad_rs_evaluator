@@ -977,7 +977,14 @@ fn clean_shells(out: Solid, a: &Solid, make_pieces: impl Fn() -> Vec<Solid>, d: 
     };
     let mesh = mesh_of(a);
     let in_a = |x: Vec3| winding(x, &mesh) > 0.5;
-    let (mut solids, mut holes) = (vec![], vec![]);
+    struct Shell {
+        /// Right side out.
+        body: Solid,
+        hole: bool,
+        inside: Vec3,
+        bounds: Box3,
+    }
+    let mut shells = vec![];
     for p in parts {
         let x = probe(&p);
         let hole = p.volume() < 0.0;
@@ -987,20 +994,38 @@ fn clean_shells(out: Solid, a: &Solid, make_pieces: impl Fn() -> Vec<Solid>, d: 
             (false, true) => !in_a(x) || in_pieces(x),
             (false, false) => in_a(x) && !in_pieces(x),
         };
-        if real && hole {
-            let mut m = mesh_of(&p);
-            m.t.iter_mut().for_each(|t| t.swap(0, 2));
-            holes.push(from_mesh(&m));
-        } else if real {
-            solids.push(p);
+        if real {
+            let bounds = p.bounding_box();
+            let mut body = p;
+            if hole {
+                let mut m = mesh_of(&body);
+                m.t.iter_mut().for_each(|t| t.swap(0, 2));
+                body = from_mesh(&m);
+            }
+            shells.push(Shell { body, hole, inside: x, bounds });
         }
     }
-    let solid = union_pieces(&solids);
-    if holes.is_empty() {
-        solid
-    } else {
-        solid.minus(&union_pieces(&holes))
+    // From the outside in: a solid inside a hole is added after that hole is taken out, and then its
+    // own holes. How deep a shell is, is how many holes it is in.
+    let mut levels: Vec<[Vec<Solid>; 2]> = vec![];
+    for (i, p) in shells.iter().enumerate() {
+        let others = shells.iter().enumerate().filter(|(j, v)| *j != i && v.hole);
+        let around = others.filter(|(_, v)| v.bounds.contains_box(&p.bounds));
+        let depth = around.filter(|(_, v)| winding(p.inside, &mesh_of(&v.body)) > 0.5).count();
+        levels.resize_with(levels.len().max(depth + 1), Default::default);
+        levels[depth][usize::from(p.hole)].push(p.body.clone());
     }
+    let mut result = Solid::default();
+    for (i, [solids, holes]) in levels.iter().enumerate() {
+        if !solids.is_empty() {
+            let joined = union_pieces(solids);
+            result = if i == 0 { joined } else { result.plus(&joined) };
+        }
+        if !holes.is_empty() {
+            result = result.minus(&union_pieces(holes));
+        }
+    }
+    result
 }
 
 // --- convex solids ---

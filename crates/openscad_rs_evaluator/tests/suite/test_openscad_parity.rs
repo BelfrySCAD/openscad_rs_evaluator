@@ -567,6 +567,37 @@ fn Parity__UnknownVariableIsDoubleQuoted() {
     assert!(logged(run("echo(nosuch);"), "Ignoring unknown variable \"nosuch\""));
 }
 
+// Each parameter of a wrong type warns, in this order whatever the call's, and
+// reads as its default -- but `em`, which reads as 0.
+#[test]
+fn Parity__TextParametersWarnAboutAWrongType() {
+    let bad = "(5, \"r\", font=6, direction=7, language=[1], script=1, halign=true, valign=1, spacing=\"x\")";
+    for (name, script) in [("textmetrics", format!("x = textmetrics{bad};")), ("text", format!("text{bad};"))] {
+        let log = run(&script).log;
+        let got: Vec<&str> =
+            log.iter().filter_map(|m| m.strip_prefix("WARNING: ")?.split(" in file ").next()).collect();
+        let want = [
+            "size=\"r\") Invalid type: expected number, found string",
+            "text=5) Invalid type: expected string, found number",
+            "spacing=\"x\") Invalid type: expected number, found string",
+            "font=6) Invalid type: expected string, found number",
+            "direction=7) Invalid type: expected string, found number",
+            "language=[1]) Invalid type: expected string, found vector",
+            "script=1) Invalid type: expected string, found number",
+            "halign=true) Invalid type: expected string, found bool",
+            "valign=1) Invalid type: expected string, found number",
+        ];
+        assert_eq!(got, want.map(|w| format!("{name}(..., {w}")));
+    }
+    assert!(logged(run("x = fontmetrics(\"a\");"), "fontmetrics(..., size=\"a\") Invalid type: expected number, found string"));
+    assert!(logged(run("x = fontmetrics(font=5);"), "fontmetrics(..., font=5) Invalid type: expected string, found number"));
+    assert!(logged(run("x = fontmetrics(em=[1]);"), "fontmetrics(..., em=[1]) Invalid type: expected number, found vector"));
+    assert!(!logged(run("x = [textmetrics(size=undef, font=undef), fontmetrics(undef, undef)];"), "Invalid type"));
+    let same = "echo(textmetrics(\"ab\", size=\"x\", spacing=\"x\") == textmetrics(\"ab\"),
+                     fontmetrics(size=\"x\") == fontmetrics(), textmetrics(\"ab\", em=\"x\").size);";
+    assert!(logged(run(same), "ECHO: true, true, [0, 0]"));
+}
+
 #[test]
 fn Parity__TextWarnsAboutANonStringText() {
     assert!(logged(run("text(42);"), "text(..., text=42) Invalid type: expected string, found number"));

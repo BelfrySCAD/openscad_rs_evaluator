@@ -105,6 +105,34 @@ pub fn parse_time_warnings(nodes: &[NodeRef], main_file: &str) -> Vec<String> {
     merge_top_level(nodes, main_file).1
 }
 
+/// A used file with its includes spliced in, each file once. An include whose file is missing is
+/// left out, with OpenSCAD's warning, rather than losing the whole file.
+fn load_used_file(
+    path: &str,
+    seen: &mut HashSet<String>,
+    warnings: &mut Vec<String>,
+    out: &mut NodeList,
+) -> Result<()> {
+    if !seen.insert(normal_use_path(path)) {
+        return Ok(());
+    }
+    for n in get_ast_from_file(path, false, false)? {
+        if n.kind() != NodeKind::IncludeStatement {
+            out.push(n);
+            continue;
+        }
+        let name = &n.as_::<FileStatement>().filepath.val;
+        match find_library_file(&n.position.origin, name)? {
+            Some(found) => load_used_file(&found, seen, warnings, out)?,
+            None => {
+                let place = loc_suffix_from(Some(&n.position), ".");
+                warnings.push(format!("WARNING: Can't find include file '{name}'.{place}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct FileWarnings {
     lines: Vec<String>,
@@ -134,6 +162,8 @@ struct UseFile {
     path: String,
     /// As parsed.
     ast: NodeList,
+    /// What loading it warns about.
+    warnings: Vec<String>,
     own: NodeList,
     /// The files it uses, each once, in the order their declarations go in.
     uses: Vec<usize>,
@@ -178,7 +208,11 @@ impl Loader<'_> {
             Some(g) => {
                 UseFile { path, own: g.own.clone(), root: Some(g.root), preloaded: true, ..Default::default() }
             }
-            None => UseFile { ast: get_ast_from_file(&path, false, true)?, path, ..Default::default() },
+            None => {
+                let (mut ast, mut warnings) = (vec![], vec![]);
+                load_used_file(&path, &mut HashSet::new(), &mut warnings, &mut ast)?;
+                UseFile { path, ast, warnings, ..Default::default() }
+            }
         };
         self.files.push(file);
         self.by_path.insert(key, self.files.len() - 1);
@@ -208,7 +242,9 @@ fn resolve_use_graph(
             i += 1;
             continue;
         }
-        let (merged, lines) = merge_top_level(&loader.files[i].ast, main_file);
+        let (merged, more) = merge_top_level(&loader.files[i].ast, main_file);
+        let mut lines = std::mem::take(&mut loader.files[i].warnings);
+        lines.extend(more);
         let mut file_warnings = FileWarnings { lines, uses: vec![] };
         for n in merged {
             if n.kind() != NodeKind::UseStatement {

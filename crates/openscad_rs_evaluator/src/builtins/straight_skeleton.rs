@@ -80,9 +80,10 @@ pub(super) struct StraightSkeleton {
     reflex: Vec<usize>,
     /// How many of `reflex` are not alive.
     dead: usize,
-    /// For each side, the boundary of its face, and then the outline itself.
+    /// For each side, the boundary of its face.
     faces: Vec<Segments>,
-    floor: Segments,
+    /// The outline.
+    floor: Vec<Vec<usize>>,
     queue: Heap<Event>,
     now: f64,
     /// The places and heights of the roof.
@@ -112,7 +113,6 @@ impl StraightSkeleton {
                 s.sides.push(Side { n, d, c: dot2(n, a) });
                 corners.push(s.node(a, 0.0));
             }
-            s.floor.extend((0..m).map(|i| (corners[i], corners[(i + 1) % m])));
             s.faces.resize_with(s.sides.len(), Vec::new);
             let (before, after) = (|i: usize| first + (i + m - 1) % m, |i: usize| first + (i + 1) % m);
             for i in 0..m {
@@ -122,6 +122,7 @@ impl StraightSkeleton {
             for i in 0..m {
                 s.link(before(i), first + i, after(i));
             }
+            s.floor.push(corners);
         }
         s
     }
@@ -157,13 +158,18 @@ impl StraightSkeleton {
             return Err(LOST);
         }
         let vertex = self.merge_nodes();
-        for segments in self.faces.iter().chain([&self.floor]) {
-            let mut loops = vec![];
-            for l in self.face_loops(segments) {
-                clean_loop(l.iter().map(|i| vertex[*i]).collect(), &mut loops);
+        let cleaned = |loops: &[Vec<usize>], split| {
+            let mut out = vec![];
+            for l in loops {
+                clean_loop(l.iter().map(|i| vertex[*i]).collect(), &mut out, split);
             }
-            self.mesh.fill(&loops, !std::ptr::eq(segments, &self.floor));
+            out
+        };
+        for segments in &self.faces {
+            self.mesh.fill(&cleaned(&self.face_loops(segments), true), true);
         }
+        // A hole joined to the outline at a corner stays joined: apart, but touching, it would be filled in.
+        self.mesh.fill(&cleaned(&self.floor, false), false);
         Ok(self.mesh.build())
     }
 
@@ -550,7 +556,7 @@ impl StraightSkeleton {
 
 /// What is left of a loop once vertices were merged: repeats and spikes go, and where it touches itself
 /// it is split.
-fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>) {
+fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>, split: bool) {
     let mut kept: Vec<usize> = vec![];
     for v in l {
         if kept.last() == Some(&v) {
@@ -577,12 +583,12 @@ fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>) {
         return;
     }
     let mut seen = HashMap::new();
-    for (i, v) in kept.iter().enumerate() {
+    for (i, v) in kept.iter().enumerate().filter(|_| split) {
         if let Some(first) = seen.insert(*v, i) {
             let inner = kept[first..i].to_vec();
             let rest = [&kept[..first], &kept[i..]].concat();
-            clean_loop(inner, out);
-            clean_loop(rest, out);
+            clean_loop(inner, out, split);
+            clean_loop(rest, out, split);
             return;
         }
     }
@@ -597,7 +603,7 @@ mod tests {
     fn loops_lose_what_encloses_nothing() {
         let clean = |l: &[usize]| {
             let mut out = vec![];
-            clean_loop(l.to_vec(), &mut out);
+            clean_loop(l.to_vec(), &mut out, true);
             out
         };
         assert_eq!(clean(&[0, 1, 2, 2, 0]), [[0, 1, 2]]);

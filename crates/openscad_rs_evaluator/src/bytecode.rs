@@ -17,6 +17,9 @@ pub enum Op {
     PushBool,
     /// a = name, b = 1 for a module. Warns, pushes undef.
     UnknownRef,
+    /// The reference on the stack, to a function or module declared in a module, keeps the
+    /// variables that are visible here.
+    BindReference,
     LoadLocal,
     StoreLocal,
     LoadDyn,
@@ -189,7 +192,7 @@ pub struct UpvalueRef {
 pub struct ClosureSite {
     pub node: NodeRef,
     pub captures: Vec<UpvalueRef>,
-    /// It also keeps the whole scope it was made in.
+    /// It also keeps the whole scope it was made in. A module literal always does.
     pub capture_let: bool,
 }
 pub struct EchoSite {
