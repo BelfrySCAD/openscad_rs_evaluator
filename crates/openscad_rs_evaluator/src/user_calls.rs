@@ -45,6 +45,21 @@ pub fn is_geometry_statement(n: &Node) -> bool {
     n.kind() != NodeKind::Assignment && !is_declaration(n)
 }
 
+/// Whether a function or module declaration sits in a module.
+pub fn declared_in_module(decl: &Node, scopes: &ScopeTable) -> bool {
+    scopes.get(decl).is_some_and(|s| scopes.parent(s).is_some())
+}
+/// A reference to a function or module declared in a module keeps the variables visible in `ctx`,
+/// as a literal written there would.
+pub(crate) fn bind_reference(v: Value, ctx: &EvalContext) -> Value {
+    let Value::Closure(c) = &v else { return v };
+    let nested = c.decl.as_ref().or(c.module_decl.as_ref()).is_some_and(|d| declared_in_module(d, &ctx.scopes.borrow()));
+    if !nested {
+        return v;
+    }
+    Value::Closure(Rc::new(Closure { captured_let: Some(ctx.let_.open_child(false)), ..(**c).clone() }))
+}
+
 /// Whether the call is children() with a `separate` argument.
 pub fn is_separating_children_call(stmt: &Node) -> bool {
     let Some(call) = stmt.cast::<ModularCall>() else { return false };
@@ -371,7 +386,7 @@ impl Evaluator {
         if let Some(decl) = &c.decl {
             let f = decl.as_::<FunctionDeclaration>();
             let bound = self.bind_values(&f.parameters, args, pos);
-            return self.call_function(&f.name.name, decl, None, bound, ctx, call);
+            return self.call_function(&f.name.name, decl, c.captured_let.as_ref(), bound, ctx, call);
         }
         match &*c.builtin {
             "object" => return Ok(fb::merge_object_args(self, &args, pos)),
@@ -424,7 +439,7 @@ impl Evaluator {
         if found.is_none() {
             self.warn(&format!("function_ref(): no function named '{name}'"), pos);
         }
-        found.map_or(Value::Undef, Value::Closure)
+        found.map_or(Value::Undef, |f| bind_reference(Value::Closure(f), ctx))
     }
     pub(crate) fn eval_module_ref(
         &mut self,
@@ -442,7 +457,7 @@ impl Evaluator {
         if found.is_none() {
             self.warn(&format!("module_ref(): no module named '{name}'"), pos);
         }
-        found.map_or(Value::Undef, Value::Closure)
+        found.map_or(Value::Undef, |f| bind_reference(Value::Closure(f), ctx))
     }
     /// parent_module(idx): 0 is the running module.
     pub(crate) fn parent_module_name(&self, idx: i32) -> Value {

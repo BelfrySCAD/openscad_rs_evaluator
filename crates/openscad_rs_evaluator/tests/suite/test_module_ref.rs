@@ -104,6 +104,20 @@ fn ModuleRef__WorksInsideFunctionsAndModules() {
     assert_eq!(output_of("module box(s) cube(s);\nfunction pick(i) = [module box, module_ref(\"cube\"), module(s) { cube(3*s); }][i];\nmodule run(i) { m = pick(i); m(1); }\nv = render() { run(0); translate([5, 0, 0]) run(1); translate([10, 0, 0]) run(2); };\necho(v.volume);"), ["ECHO: 29"]);
 }
 
+// Declared in a module and called from outside its body: it still reads the
+// variables of the module call it was taken from.
+#[test]
+fn ModuleRef__KeepsTheVariablesOfTheModuleItIsDeclaredIn() {
+    for r in ["module_ref(\"g\")", "module g"] {
+        let code = format!(
+            "module M(p) {{ $r = {r}; q = p + 1; module g(x) echo(p, q, x); children(); }}
+             M(5) M(7) $r(1);
+             M(5) {{ $r(2); }}"
+        );
+        assert_eq!(output_of(&code), ["ECHO: 7, 8, 1", "ECHO: 5, 6, 2"]);
+    }
+}
+
 #[test]
 fn ModuleRef__IsAnnouncedAsAFeature() {
     assert_eq!(output_of("echo(supported_feature(\"module-ref\"));"), ["ECHO: 1"]);

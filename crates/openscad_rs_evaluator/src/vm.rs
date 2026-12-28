@@ -12,7 +12,7 @@ use crate::evaluator::{apply_index, Evaluator, MemberUse};
 use crate::function_builtins as fb;
 use crate::list::ListBuilder;
 use crate::scope_trail::TrailView;
-use crate::user_calls::UserCallHandle;
+use crate::user_calls::{bind_reference, UserCallHandle};
 use crate::value::*;
 use openscad_rs_parser::*;
 use std::rc::Rc;
@@ -394,8 +394,8 @@ fn may_call_out(op: Op) -> bool {
         op,
         PushConst | PushBool | LoadLocal | StoreLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
             | BuildList | AccumOpen | AccumAppendOne | AccumAppendEach | AccumClose | AccumMergeEach | IterNext
-            | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | OpenExprScope | CloseExprScope
-            | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
+            | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | BindReference | OpenExprScope
+            | CloseExprScope | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
             | Cover | CheckIterLimit | CallFnTail | CallDynamicTail
     )
 }
@@ -539,6 +539,10 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let what = if ins.b != 0 { "module" } else { "function" };
             ev.warn(&format!("Ignoring unknown {what} '{}'", chunk.names[a]), pos);
             f.stack.push(Value::Undef);
+        }
+        Op::BindReference => {
+            let v = bind_reference(f.pop(), f.ctx());
+            f.stack.push(v);
         }
         Op::LoadDyn => {
             let name = &chunk.names[a];

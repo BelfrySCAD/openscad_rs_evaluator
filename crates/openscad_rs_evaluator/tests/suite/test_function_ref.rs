@@ -52,6 +52,32 @@ fn FunctionRef__RejectsWhatItCannotReference() {
     assert!(any_contains(&out, "function_ref() takes one argument"));
 }
 
+// Declared in a module and called from outside its body: it still reads the
+// variables of the module call it was taken from. So does a literal that
+// calls it, or takes the reference later.
+#[test]
+fn FunctionRef__KeepsTheVariablesOfTheModuleItIsDeclaredIn() {
+    for r in [
+        "function_ref(\"f\")",
+        "function f",
+        "function(x) f(x)",
+        "(function() function f)()",
+        "(function() function_ref(\"f\"))()",
+        "(function() function(x) f(x))()",
+    ] {
+        let code = format!(
+            "module M(p) {{ $r = {r}; q = p + 1; function f(x) = [p, q, x]; children(); }}
+             M(5) echo($r(1));
+             M(5) M(7) echo($r(2));"
+        );
+        assert_eq!(output_of(&code), ["ECHO: [5, 6, 1]", "ECHO: [7, 8, 2]"], "{r}");
+    }
+    // Called only once the literal itself is outside.
+    let code = "module M(p) { $r = function() function_ref(\"f\"); function f() = p; children(); }
+                M(5) echo($r()());";
+    assert_eq!(output_of(code), ["ECHO: 5"]);
+}
+
 #[test]
 fn FunctionRef__IsAnnouncedAsAFeature() {
     assert_eq!(output_of("echo(supported_feature(\"function-ref\"));"), ["ECHO: 1"]);

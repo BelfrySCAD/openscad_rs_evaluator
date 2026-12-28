@@ -9,7 +9,7 @@ use crate::eval_error::ArgWarningTracker;
 use crate::evaluator::{assert_layout, function_reference, module_reference, undef_probe_target};
 use crate::function_builtins::BuiltinFnId;
 use crate::reassign::merge_reassignments;
-use crate::user_calls::{is_declaration, is_separating_children_call};
+use crate::user_calls::{declared_in_module, is_declaration, is_separating_children_call};
 use crate::value::{unescape_string_literal, Closure, Value};
 use openscad_rs_parser::*;
 use std::rc::Rc;
@@ -357,7 +357,13 @@ impl<'a> Compiler<'a> {
                 let is_module = node.kind() == NodeKind::ModuleReference;
                 let find = if is_module { module_reference } else { function_reference };
                 match find(&r.name, scope, self.table) {
-                    Some(f) => self.push_const(Value::Closure(f)),
+                    Some(f) => {
+                        let nested = f.decl.as_ref().or(f.module_decl.as_ref()).is_some_and(|d| declared_in_module(d, self.table));
+                        self.push_const(Value::Closure(f));
+                        if nested {
+                            self.emit(Op::BindReference, 0, 0);
+                        }
+                    }
                     None => {
                         let n = self.name(&r.name);
                         self.emit_at(Op::UnknownRef, n, is_module as usize, node);
@@ -486,7 +492,8 @@ impl<'a> Compiler<'a> {
         // A module literal in it opens its own capture from this one's.
         let capture_let = !inner.module_closures.is_empty()
             || inner.closures.iter().any(|s| s.capture_let)
-            || free.iter().any(|name| !self.is_top_level_variable(name, scope));
+            || free.iter().any(|name| !self.is_top_level_variable(name, scope))
+            || inner.default_code.iter().chain([&inner.body]).flatten().any(|i| self.reaches_a_module(i, &inner));
         self.chunk.nested_literals.push((node.clone(), Rc::new(inner)));
         if captures.is_empty() && !has_free && !capture_let {
             self.push_const(Value::Closure(Rc::new(Closure { node: Some(node.clone()), ..Default::default() })));
@@ -494,6 +501,19 @@ impl<'a> Compiler<'a> {
         }
         self.chunk.closures.push(ClosureSite { node: node.clone(), captures, capture_let });
         self.emit(Op::MakeClosure, self.chunk.closures.len() - 1, 0);
+    }
+    /// Whether it calls or references a function or module declared in a module, whose variables that
+    /// one reads. What function_ref() and its kin name is known only when they run.
+    fn reaches_a_module(&self, ins: &Instruction, chunk: &CompiledChunk) -> bool {
+        match ins.op {
+            Op::BindReference => true,
+            Op::CallFn | Op::CallFnTail => {
+                let site = &chunk.calls[ins.a as usize];
+                matches!(site.callee, Callee::RenderModule | Callee::FunctionRef | Callee::ModuleRef)
+                    || site.decl.as_ref().is_some_and(|d| declared_in_module(d, self.table))
+            }
+            _ => false,
+        }
     }
     fn is_top_level_variable(&self, name: &SharedString, scope: Option<ScopeId>) -> bool {
         let decl = scope.and_then(|s| self.table.lookup_variable(s, name));

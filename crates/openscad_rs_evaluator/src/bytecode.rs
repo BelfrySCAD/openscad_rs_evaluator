@@ -17,6 +17,9 @@ pub enum Op {
     PushBool,
     /// a = name, b = 1 for a module. Warns, pushes undef.
     UnknownRef,
+    /// The reference on the stack, to a function or module declared in a module, keeps the
+    /// variables that are visible here.
+    BindReference,
     LoadLocal,
     StoreLocal,
     LoadDyn,
