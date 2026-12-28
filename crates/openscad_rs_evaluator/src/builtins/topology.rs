@@ -82,31 +82,9 @@ pub fn generate_hull(
 
 // --- fill() ---
 
-fn signed_area(c: &SimplePolygon) -> f64 {
-    let next = c.iter().cycle().skip(1);
-    c.iter().zip(next).fold(0.0, |a, (p, q)| a + (p.x * q.y - q.x * p.y)) / 2.0
-}
-
-pub fn generate_fill(
-    ev: &mut Evaluator,
-    _: &CsgParams,
-    children: &[CsgRef],
-    node: &NodeRef,
-) -> EvalResult<Vec<ColoredBody>> {
-    let split = split_by_role(flatten_bodies(children));
-    if split.foreground.iter().any(|b| b.body.is_some()) {
-        ev.warn("fill() not yet implemented for 3D", Some(&node.position));
-    }
-    let mut result = vec![];
-    if let Some(all) = to_section(&split.foreground) {
-        let outlines: Polygons = all.polygons().iter().filter(|c| signed_area(c) > 0.0).cloned().collect();
-        if !outlines.is_empty() {
-            // Two outlines may overlap once the hole between them is gone.
-            let section = Section::new(&outlines, FillRule::Positive);
-            result.push(ColoredBody { color: split.foreground[0].color, ..ColoredBody::flat(section) });
-        }
-    }
-    Ok(with_others(result, split))
+// CLEAN-ROOM: reimplement from the behaviour specification.
+pub fn generate_fill(_: &mut Evaluator, _: &CsgParams, _: &[CsgRef], _: &NodeRef) -> EvalResult<Vec<ColoredBody>> {
+    Ok(vec![])
 }
 
 // --- minkowski() ---

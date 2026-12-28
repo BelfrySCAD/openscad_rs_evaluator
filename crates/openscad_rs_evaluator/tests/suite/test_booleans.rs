@@ -611,7 +611,7 @@ fn Minkowski2D__AShapeWithAHoleHasBothItsContoursSwept() {
 
 // -- fill() ---------------------------------------------------------------
 //
-// 2D only: union the children, then drop every hole. Each area below was
+// Everything the children enclose together. Each area below was
 // checked against OpenSCAD 2026.02.01 by extruding the same shape and
 // comparing STL volumes -- the filled cases matched to 0.0000.
 
@@ -627,9 +627,7 @@ fn Fill__ClosesAHole() {
 
 #[test]
 fn Fill__MergesOverlappingOutlinesIntoOne() {
-    // Two holed squares 4 apart. Filling drops both holes and the outer
-    // boundaries then overlap, so the result must be re-unioned into a
-    // single 14x10 region rather than left as two loops.
+    // Two holed squares 4 apart make one 14x10 region.
     let e = eval_src(
         "fill() { difference() { square(10, center=true); circle(3, $fn=64); }         translate([4,0]) difference() { square(10, center=true); circle(3, $fn=64); } }");
     assert_eq!(e.bodies.len(), 1);
@@ -639,8 +637,7 @@ fn Fill__MergesOverlappingOutlinesIntoOne() {
 
 #[test]
 fn Fill__NestedOutlinesCollapseToTheOutermost() {
-    // A ring inside another ring's hole: only the outermost boundary is
-    // positive, so everything inside it fills solid.
+    // A ring inside another ring's hole: everything inside the outer one fills.
     let e = eval_src(
         "fill() { difference() { circle(10, $fn=64); circle(8, $fn=64); }         difference() { circle(6, $fn=64); circle(4, $fn=64); } }");
     assert_eq!(e.bodies.len(), 1);
@@ -661,9 +658,6 @@ fn Fill__LeavesADisjointRegionDisjoint() {
 
 #[test]
 fn Fill__HoleLeftOpenToTheOutsideIsNotAHole() {
-    // Notching the ring so its inner void connects to the outside leaves one
-    // positive outline, which fills to the full disc -- same as the closed
-    // ring above, and the same as OpenSCAD gives.
     let e = eval_src(
         "fill() difference() { difference() { circle(10, $fn=64); circle(8, $fn=64); } square(3); }");
     assert_eq!(e.bodies.len(), 1);
