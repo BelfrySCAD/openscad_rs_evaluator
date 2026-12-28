@@ -10,6 +10,7 @@ mod test_bcov_c;
 mod test_bcov_d;
 mod test_bcov_e;
 mod test_bcov_f;
+mod test_bcov_g;
 mod test_booleans;
 mod test_bytecode_compiler;
 mod test_children_separate;

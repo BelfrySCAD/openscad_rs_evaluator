@@ -570,3 +570,16 @@ struct Binding {
     next: usize,
     warned_extra: bool,
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn BcovApi__ParentModuleOfANegativeOrMissingLevelIsUndef() {
+        for i in [-1, 0, 3] {
+            assert!(Evaluator::default().parent_module_name(i).is_undef(), "{i}");
+        }
+    }
+}
