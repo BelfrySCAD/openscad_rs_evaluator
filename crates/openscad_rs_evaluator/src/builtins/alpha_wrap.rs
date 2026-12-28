@@ -5,6 +5,9 @@
 //! "Alpha Wrapping with an Offset" (SIGGRAPH 2022): the cells of a Delaunay triangulation round the
 //! input are carved away from outside, through every face that the ball can pass, widest first. A cell
 //! that touches the input is not carved but split by a new point on the offset surface.
+//!
+//! It ends because no new point is nearer to another than alpha or offset, whichever is less: only so
+//! many fit round the input. Rounding can break that, so `insert` checks it.
 
 use super::eval_block;
 use super::prelude::*;
@@ -12,6 +15,7 @@ use crate::heap::Heap;
 use robust::Coord3D;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::f64::consts::PI;
 
 /// Of the size of the input.
 const DEFAULT_ALPHA: f64 = 1.0 / 20.0;
@@ -21,6 +25,7 @@ const DEFAULT_OFFSET: f64 = 1.0 / 30.0;
 const CLOUD_ALPHA: f64 = 1.5;
 /// More would run out of memory long before the end.
 const MAX_POINTS: usize = if cfg!(test) { 2_000 } else { 5_000_000 };
+const TOO_FINE: &str = "alpha or offset is too small for the precision of numbers this large";
 /// Of the offset: how far apart faces may lie and still be merged at the end.
 const MERGE: f64 = 1.0 / 100.0;
 
@@ -28,6 +33,11 @@ const MERGE: f64 = 1.0 / 100.0;
 /// corners are in line as far as an f32 says.
 const SLIVER2: f64 = 1e-6;
 const IN_LINE2: f64 = 1e-14;
+/// How well a distance is known, in the unit that `generate_alpha_wrap` works in.
+const PRECISION: f64 = 1e-15;
+/// An offset less than this, in the same unit, is refused: Manifold merges points 1e-12 of the size apart,
+/// and before that rounding decides where the new points go, which may take any number of them.
+const LEAST_OFFSET: f64 = 1e-11;
 
 type Tri = [Vec3; 3];
 
@@ -246,11 +256,19 @@ struct Tet {
     r2: f64,
 }
 impl Tet {
-    fn new(v: [usize; 4], pts: &[Vec3], generation: u32) -> Tet {
+    fn new(v: [usize; 4], pts: &[Vec3], generation: u32, offset: f64) -> Tet {
         let a = pts[v[0]];
         let [b, d, e] = [1, 2, 3].map(|i| pts[v[i]] - a);
         let den = 2.0 * dot(b, cross(d, e));
-        let o = (cross(d, e) * dot(b, b) + cross(e, b) * dot(d, d) + cross(b, d) * dot(e, e)) * (1.0 / den);
+        let solve = |x: f64, y: f64, z: f64| (cross(d, e) * x + cross(e, b) * y + cross(b, d) * z) * (1.0 / den);
+        let mut o = solve(dot(b, b), dot(d, d), dot(e, e));
+        // In a thin cell rounding can leave the corners unequally far from that, by as much as counts next
+        // to the offset: correct it once.
+        let [x, y, z] = [b, d, e].map(|v| dot(v, v - o * 2.0));
+        let most = x.abs().max(y.abs()).max(z.abs());
+        if most * most > 1e-6 * offset * offset * dot(o, o) {
+            o = o + solve(x, y, z);
+        }
         let infinite = v.iter().any(|v| *v < 4);
         Tet { v, n: [None; 4], alive: true, outside: false, infinite, generation, centre: a + o, r2: dot(o, o) }
     }
@@ -266,6 +284,7 @@ struct Wrapper<'a> {
     oracle: &'a Oracle,
     alpha: f64,
     offset: f64,
+    max_points: usize,
     pts: Vec<Vec3>,
     cells: Vec<Tet>,
     free: Vec<usize>,
@@ -278,10 +297,10 @@ struct Wrapper<'a> {
 impl Wrapper<'_> {
     fn new_cell(&mut self, v: [usize; 4]) -> usize {
         let Some(id) = self.free.pop() else {
-            self.cells.push(Tet::new(v, &self.pts, 1));
+            self.cells.push(Tet::new(v, &self.pts, 1, self.offset));
             return self.cells.len() - 1;
         };
-        self.cells[id] = Tet::new(v, &self.pts, self.cells[id].generation + 1);
+        self.cells[id] = Tet::new(v, &self.pts, self.cells[id].generation + 1, self.offset);
         id
     }
     /// The cell that `p` is in: walks towards it.
@@ -301,7 +320,9 @@ impl Wrapper<'_> {
         }
         t
     }
-    /// Adds a point (Bowyer-Watson): the cells whose sphere it is in make way. Returns the new ones.
+    /// Adds a point (Bowyer-Watson): the cells whose sphere it is in make way. Returns the new ones. None:
+    /// it is so near another point that only rounding can have put it there, and the triangulation is no
+    /// longer good for anything.
     fn insert(&mut self, p: Vec3) -> Vec<usize> {
         let first = self.locate(p);
         let point = self.pts.len();
@@ -338,6 +359,12 @@ impl Wrapper<'_> {
                 }
                 let mut v = self.cells[cell].v;
                 v[face] = point;
+                // The nearest point of all is a corner here, and the least gap should be 1 of these, not
+                // 1/100. False for a NaN too.
+                let apart = |i: usize| length(self.pts[v[i]] - p) > self.alpha.min(self.offset) / 100.0;
+                if !(0..4).all(|i| i == face || apart(i)) {
+                    return vec![];
+                }
                 rim.push(Rim { cell, face, outer, v });
             }
         }
@@ -420,7 +447,7 @@ impl Wrapper<'_> {
             return None;
         }
         let d = (b - a) * (1.0 / way);
-        let eps = self.offset * 1e-6;
+        let eps = (self.offset * 1e-6).max(PRECISION).max(way * 3e-16); // no less than what moves the point on
         let mut s = 0.0;
         for _ in 0..100_000 {
             if s > way || s.is_nan() {
@@ -431,7 +458,7 @@ impl Wrapper<'_> {
             if gap <= eps {
                 return (s != 0.0).then_some(p);
             }
-            s += gap.max(eps);
+            s += gap;
         }
         None
     }
@@ -448,11 +475,14 @@ impl Wrapper<'_> {
         let c = self.oracle.closest(into.centre);
         let away = into.centre - c;
         let l = length(away);
-        (l >= 1e-12 || l.is_nan()).then(|| c + away * (self.offset / l))
+        Some(c + away * (self.offset / l))
     }
 
-    /// False when it had to stop, unfinished.
-    fn run(&mut self, ev: &Evaluator) -> EvalResult<bool> {
+    /// Why it had to stop, unfinished; None when done.
+    fn run(&mut self, ev: &Evaluator) -> EvalResult<Option<String>> {
+        if self.offset < LEAST_OFFSET {
+            return Ok(Some(TOO_FINE.into()));
+        }
         // Room for the skin, and for the ball to pass all round it.
         let margin = 2.0 * (self.alpha + self.offset);
         let (lo, hi) = (self.oracle.nodes[0].lo - vec3(margin), self.oracle.nodes[0].hi + vec3(margin));
@@ -460,8 +490,7 @@ impl Wrapper<'_> {
         let far = length(hi - lo) * 1000.0;
         let corners = [(far, far, far), (-far, -far, far), (-far, far, -far), (far, -far, -far)];
         self.pts = corners.iter().map(|&(x, y, z)| mid + Vec3::new(x, y, z)).collect();
-        let positive = orient(self.pts[0], self.pts[1], self.pts[2], self.pts[3]) >= 0.0;
-        self.new_cell(if positive { [0, 1, 2, 3] } else { [0, 1, 3, 2] });
+        self.new_cell([0, 1, 3, 2]); // the way round that `orient` calls positive
 
         // The corners of the box, each moved a hair so that no sphere goes through more than four.
         let mut seed: u32 = 12345;
@@ -498,10 +527,15 @@ impl Wrapper<'_> {
                 continue;
             };
             added += 1;
-            if added > MAX_POINTS {
-                return Ok(false);
+            if added > self.max_points {
+                let why = "alpha or offset is too small for this model: it takes more than";
+                return Ok(Some(format!("{why} {MAX_POINTS} points")));
             }
+            self.hint = into; // p is a step or two away
             let made = self.insert(p);
+            if made.is_empty() {
+                return Ok(Some(TOO_FINE.into()));
+            }
             for &c in &made {
                 self.cells[c].outside = self.cells[c].infinite;
             }
@@ -512,7 +546,7 @@ impl Wrapper<'_> {
                 }
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// The faces between inside and outside.
@@ -651,6 +685,7 @@ pub fn generate_alpha_wrap(
     let tris: Vec<Tri> = tris.iter().map(|t| t.map(|p| p * (1.0 / unit))).collect();
     let cloud: Vec<Vec3> = cloud.iter().map(|p| *p * (1.0 / unit)).collect();
     let (alpha, offset) = (alpha.map(|a| a / unit), offset.map(|o| o / unit));
+    let area = tris.iter().map(|[a, b, c]| length(cross(*b - *a, *c - *a)) / 2.0).fold(0.0, f64::max);
 
     let oracle = Oracle::new(tris);
     let Some(alpha) = alpha.or_else(|| default_alpha(&oracle, &cloud, offset)) else {
@@ -660,10 +695,15 @@ pub fn generate_alpha_wrap(
     };
     let offset = offset.unwrap_or(DEFAULT_OFFSET * alpha);
 
+    // A face of the skin fits in a circle of radius alpha, so its area is under 1.3 alpha^2, and there are
+    // two faces to a point. The skin goes round the largest triangle and a ball of the offset: if that
+    // alone takes too many points, the first one is one too many.
+    let least = (2.0 * area + 4.0 * PI * offset * offset) / (2.6 * alpha * alpha);
     let mut wrap = Wrapper {
         oracle: &oracle,
         alpha,
         offset,
+        max_points: if least > MAX_POINTS as f64 { 0 } else { MAX_POINTS },
         pts: vec![],
         cells: vec![],
         free: vec![],
@@ -671,8 +711,8 @@ pub fn generate_alpha_wrap(
         hint: 0,
         in_cavity: vec![],
     };
-    if !wrap.run(ev)? {
-        ev.warn(&format!("alpha_wrap: stopped after {MAX_POINTS} points; alpha is too small for this model"), pos);
+    if let Some(why) = wrap.run(ev)? {
+        ev.warn(&format!("alpha_wrap: {why}"), pos);
         return Ok(bodies);
     }
     let mut skin = wrap.skin();
@@ -704,6 +744,7 @@ mod tests {
             oracle: &oracle,
             alpha: 1.0,
             offset: 0.25,
+            max_points: 0,
             pts: vec![],
             cells: vec![],
             free: vec![],
