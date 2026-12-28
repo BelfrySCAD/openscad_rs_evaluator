@@ -66,6 +66,7 @@ pub struct MeshRepairReport {
     pub filled_holes: usize,
     pub filled_triangles: usize,
     pub split_vertices: usize,
+    /// Holes whose rim runs into a third face, or whose faces cannot be wound one way.
     pub unfilled_holes: usize,
     pub stripped_slivers: usize,
 }
@@ -268,8 +269,10 @@ pub fn check_mesh<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> MeshD
     d
 }
 
-/// The holes, each as the ring of vertices a face to fill it would have.
-fn boundary_loops(tris: &[Tri]) -> Vec<Vec<u32>> {
+/// The holes, each as the ring of vertices a face to fill it would have, and how many of them stay open. Each edge
+/// of a hole is in one ring, so a walk comes back to its start, except where three faces share an edge or the
+/// surface cannot be wound one way. Closing off a walk that ends there fills some of the hole, never all.
+fn boundary_loops(tris: &[Tri]) -> (Vec<Vec<u32>>, usize) {
     let mut keys: Vec<u64> = tris.iter().flat_map(edges).map(|(a, b)| edge_key(a, b)).collect();
     keys.sort_unstable();
     let used_once = |key: u64| {
@@ -280,7 +283,7 @@ fn boundary_loops(tris: &[Tri]) -> Vec<Vec<u32>> {
     for (a, b) in tris.iter().flat_map(edges).filter(|&(a, b)| used_once(edge_key(a, b))) {
         next.entry(b).or_default().push_back(a);
     }
-    let mut loops = vec![];
+    let (mut loops, mut open) = (vec![], 0);
     while let Some((&start, _)) = next.first_key_value() {
         let (mut ring, mut cur) = (vec![], start);
         while let Some(ways) = next.get_mut(&cur) {
@@ -290,15 +293,16 @@ fn boundary_loops(tris: &[Tri]) -> Vec<Vec<u32>> {
             }
             ring.push(cur);
             cur = to;
-            if cur == start || ring.len() > 100_000 {
+            if cur == start {
                 break;
             }
         }
+        open += usize::from(cur != start);
         if ring.len() >= 3 {
             loops.push(ring);
         }
     }
-    loops
+    (loops, open)
 }
 
 /// Turns faces so that neighbours agree. Returns the connected part each face is in, how many
@@ -390,7 +394,9 @@ pub fn repair_mesh<P: MeshPrecision, I: MeshIndex>(
     let mut tris: Vec<Tri> = kept.iter().map(|i| welded[*i]).collect();
 
     let (mut part, parts, by_edge) = wind_alike(&mut tris);
-    for ring in boundary_loops(&tris) {
+    let (rings, open) = boundary_loops(&tris);
+    report.unfilled_holes = open;
+    for ring in rings {
         // The new faces belong with the one that borders the hole.
         let border = by_edge.partition_point(|e| e.0 < edge_key(ring[0], ring[1]));
         part.extend(std::iter::repeat_n(part[by_edge[border].1], ring.len() - 2));

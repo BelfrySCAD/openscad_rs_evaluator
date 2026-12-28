@@ -322,6 +322,10 @@ pub fn generate_mesh_repair(
                 }
             }
         }
+        if report.unfilled_holes > 0 {
+            let why = "its rim runs into an edge with three or more faces, or the faces cannot be wound one way";
+            ev.warn(&format!("mesh_repair: {} hole(s) left open -- {why}", report.unfilled_holes), pos);
+        }
     }
     Ok(bodies)
 }

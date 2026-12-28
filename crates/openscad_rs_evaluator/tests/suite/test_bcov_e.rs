@@ -69,3 +69,38 @@ fn BcovMeshCheck__AMeshWithNoRoomForAPositionHasNoVertices() {
     mesh.num_prop = 1;
     assert_eq!(check_mesh(&mesh).summary(), "1 face naming a missing vertex");
 }
+
+#[test]
+fn BcovMeshRepair__AHoleOfAnySizeIsClosed() {
+    // A cone without its base, whose rim has more than 100,000 edges.
+    let rim = 100002;
+    let (mut points, mut faces) = (vec![], vec![]);
+    for i in 0..rim {
+        let a = std::f64::consts::TAU * i as f64 / rim as f64;
+        points.extend([1000.0 * a.cos(), 1000.0 * a.sin(), 0.0]);
+        faces.extend([i, (i + 1) % rim, rim]);
+    }
+    points.extend([0.0, 0.0, 1000.0]);
+    let cone = mesh64(&points, &faces);
+    assert_eq!(check_mesh(&cone).summary(), "100002 boundary edges");
+    let (closed, report) = repair_mesh(&cone, DEFAULT_WELD_TOLERANCE);
+    assert_eq!(check_mesh(&closed).summary(), "");
+    assert_eq!(report.summary(), "1 hole filled (100000 triangles)");
+}
+
+#[test]
+fn BcovMeshRepair__AHoleWithNoRimOfItsOwnIsReportedOpen() {
+    // A whole tetrahedron with a fin on its edge from 1 to 2: that edge has three
+    // faces, so the fin's other two edges are open and lead back to nothing.
+    let mut faces = vec![0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2, 1, 2, 4];
+    let points = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 1., 1., 1.];
+    let (fixed, report) = repair_mesh(&mesh64(&points, &faces), DEFAULT_WELD_TOLERANCE);
+    assert_eq!(fixed.tri_verts, faces);
+    assert_eq!(report.summary(), "1 hole left open");
+    assert!(!report.did_anything());
+    // Without the face 0 3 2 there is a hole to fill as well.
+    faces.drain(9..12);
+    let (fixed, report) = repair_mesh(&mesh64(&points, &faces), DEFAULT_WELD_TOLERANCE);
+    assert_eq!(check_mesh(&fixed).summary(), "2 boundary edges, 1 non-manifold edge");
+    assert_eq!(report.summary(), "1 hole filled (1 triangles), 1 hole left open");
+}

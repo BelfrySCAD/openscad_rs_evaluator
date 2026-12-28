@@ -8,6 +8,7 @@ mod test_bcov_a;
 mod test_bcov_b;
 mod test_bcov_c;
 mod test_bcov_e;
+mod test_bcov_f;
 mod test_booleans;
 mod test_bytecode_compiler;
 mod test_children_separate;
