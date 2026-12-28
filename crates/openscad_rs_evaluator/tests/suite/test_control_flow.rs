@@ -694,6 +694,15 @@ fn ListComprehension__ZeroStepRangeIterationYieldsNothing() {
     assert!(var_value(&r, "x").as_list().unwrap().is_empty());
 }
 
+// Checked against OpenSCAD: a zero step makes an empty range, equal to any
+// other, only when it starts past its end.
+#[test]
+fn ExprEvalComparison__ZeroStepRangeIsEmptyOnlyWhenItStartsPastItsEnd() {
+    let code = "echo([0:0:5] == [5:1:0], [0:0:0] == [5:1:0], [5:0:0] == [5:1:0], [0:0:5] == [0:0:5],
+                     [0:0:5] == [1:0:6], [0:0:1/0] == [0:0:1/0], [0:0:0] == [0:0:0]);";
+    assert_eq!(run_script(code).last_message(), "ECHO: false, false, true, true, false, true, true");
+}
+
 #[test]
 fn Echo__FormatsZeroStepRangeValue() {
     let captured = run_script("echo([1:0:5]);").last_message();
