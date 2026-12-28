@@ -130,8 +130,6 @@ pub struct Evaluator {
     pub call_stack: Vec<CallStackFrame>,
     pub(crate) native_call_depth: usize,
     pub(crate) module_call_depth: usize,
-    /// The declarations running, each with how many times.
-    pub(crate) active_decls: Vec<(NodeRef, usize)>,
     pub(crate) vm_call_stack: Vec<Box<VmFrame>>,
     pub(crate) vm_native_depth: usize,
     pub(crate) vm_frame_pool: Vec<Box<VmFrame>>,
@@ -331,9 +329,6 @@ impl Evaluator {
     /// what colours it has are not worked out.
     pub fn measuring(&self) -> bool {
         self.measuring && self.cache.is_none()
-    }
-    pub fn active_declaration_count(&self) -> usize {
-        self.active_decls.len()
     }
     pub fn set_used_file_globals(&mut self, files: Vec<Rc<UsedFileGlobals>>) {
         self.used_files = files;

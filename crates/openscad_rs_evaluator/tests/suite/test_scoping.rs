@@ -161,3 +161,102 @@ fn Scoping__ALiteralInAModuleKeepsTheLetAroundIt() {
     expect_prints("module K(F) echo(F());\nmodule T(a) K(let(b=a+1) function() [a,b]);\nT(5);", &["ECHO: [5, 6]"]);
     expect_prints("module M(p, k=1) { m = let(k=3) module() { echo(k,p); }; m(); }\nM(2);", &["ECHO: 3, 2"]);
 }
+
+/// Not the variables of whoever calls it, and those of the very call of the module it belongs to.
+#[test]
+fn Scoping__ANestedDeclarationReadsTheVariablesAroundItNotItsCallers() {
+    expect_prints("module M(p) { function f() = p; module N(p) echo(f()); N(9); } M(5);", &["ECHO: 5"]);
+    expect_prints("module M(p) { module O() echo(p); module N(p) O(); N(9); } M(5);", &["ECHO: 5"]);
+    // From a block, a loop, a let and an if that have their own.
+    expect_prints(
+        "module M(p) {
+           x = 1; function f() = [x, p];
+           translate([0,0,0]) { x = 2; echo(f()); }
+           for (p = [7]) echo(f());
+           let (p = 8) echo(f());
+           if (true) { p = 3; echo(f()); }
+         }
+         M(5);",
+        &["ECHO: [1, 5]"; 4],
+    );
+    // Three levels, the same names at each.
+    expect_prints(
+        "module A(p) {
+           function f() = p;
+           module B(p) { function g() = [f(), p]; module C(p) echo(g(), p); C(3); }
+           B(2);
+         }
+         A(1);",
+        &["ECHO: [1, 2], 3"],
+    );
+    // Each call of a recursive module has its own.
+    expect_prints(
+        "module M(p) {
+           function f() = p; module N(p) { echo(f(), p); children(); }
+           if (p > 0) M(p-1) { N(10+p) echo(f()); children(); } else children();
+         }
+         M(2);",
+        &["ECHO: 1, 11", "ECHO: 1", "ECHO: 2, 12", "ECHO: 2"],
+    );
+    // $-variables stay the caller's.
+    expect_prints(
+        "module M() {
+           $d = 1; function f() = $d; module N($d) echo(f());
+           N(4); echo(f()); echo(let($d=8) f());
+         }
+         M();",
+        &["ECHO: 4", "ECHO: 1", "ECHO: 8"],
+    );
+}
+
+/// Not its sibling parameters.
+#[test]
+fn Scoping__ANestedModulesDefaultReadsTheVariablesAroundIt() {
+    expect_prints(
+        "p = 0;
+         module M(p) {
+           b = p + 1; function h() = p;
+           module N(q = p, r = b, s = h(), p = 8) echo(q, r, s, p);
+           N();
+         }
+         M(5);",
+        &["ECHO: 5, 6, 5, 8"],
+    );
+}
+
+/// It may call them, probe them with is_undef(), or name them in a render()'s statements.
+#[test]
+fn Scoping__ALiteralKeepsEveryKindOfNameItsModuleGivesIt() {
+    let k = "module K(L, F = 0, p = 77) echo(L());\n";
+    expect_prints(
+        &format!("{k}module M(F, p) {{ K(function() F()); K(function() is_undef(p)); }}\nM(function() 2);"),
+        &["ECHO: 2", "ECHO: true"],
+    );
+    expect_prints(
+        &format!(
+            "{k}module M(p) {{
+               module N() cube(p);
+               K(function() render() {{ cube(p); }}.volume); K(function() render() {{ N(); }}.volume);
+             }}
+             M(2);"
+        ),
+        &["ECHO: 8"; 2],
+    );
+}
+
+/// Not those of the block it is written in.
+#[test]
+fn Scoping__AReferenceReadsTheVariablesAroundItsDeclaration() {
+    for f in ["function f", "function_ref(\"f\")"] {
+        expect_prints(
+            &format!("module M(p) {{ function f() = p; for (p = [7]) {{ g = {f}; echo(g()); }} }}\nM(5);"),
+            &["ECHO: 5"],
+        );
+    }
+    for m in ["module N", "module_ref(\"N\")"] {
+        expect_prints(
+            &format!("module M(p) {{ module N() echo(p); for (p = [7]) {{ m = {m}; m(); }} }}\nM(5);"),
+            &["ECHO: 5"],
+        );
+    }
+}

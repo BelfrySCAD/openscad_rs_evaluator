@@ -499,12 +499,12 @@ impl<'a> Compiler<'a> {
             }
         }
         let code = inner.default_code.iter().chain([&inner.body]).flatten();
-        let free: Vec<_> = code.filter(|i| i.op == Op::LoadFree).map(|i| &inner.names[i.a as usize]).collect();
-        let has_free = !free.is_empty();
+        let free: Vec<_> = code.filter(|i| matches!(i.op, Op::LoadFree | Op::LoadFreeNoWarn)).collect();
+        let has_free = free.iter().any(|i| i.op == Op::LoadFree);
         // A module literal in it opens its own capture from this one's.
         let capture_let = !inner.module_closures.is_empty()
             || inner.closures.iter().any(|s| s.capture_let)
-            || free.iter().any(|name| !self.is_top_level_variable(name, scope))
+            || free.iter().any(|i| !self.is_top_level_variable(&inner.names[i.a as usize], scope))
             || inner.default_code.iter().chain([&inner.body]).flatten().any(|i| self.reaches_a_module(i, &inner));
         self.chunk.nested_literals.push((node.clone(), Rc::new(inner)));
         if captures.is_empty() && !has_free && !capture_let {
@@ -518,7 +518,8 @@ impl<'a> Compiler<'a> {
     /// one reads. What function_ref() and its kin name is known only when they run.
     fn reaches_a_module(&self, ins: &Instruction, chunk: &CompiledChunk) -> bool {
         match ins.op {
-            Op::BindReference => true,
+            // A render()'s statements read their names from the context.
+            Op::BindReference | Op::PushBuiltinWrap => true,
             Op::CallFn | Op::CallFnTail => {
                 let site = &chunk.calls[ins.a as usize];
                 matches!(site.callee, Callee::RenderModule | Callee::FunctionRef | Callee::ModuleRef)
