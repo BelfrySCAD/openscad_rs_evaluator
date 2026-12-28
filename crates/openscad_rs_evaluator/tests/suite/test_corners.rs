@@ -277,9 +277,11 @@ fn Corners__ALibraryWithABadUseStillLoads() {
     assert_eq!(out[1], "ECHO: 3");
 }
 #[test]
-fn Corners__AUsedFileWithoutItsIncludeIsLeftOutInSilence() {
+fn Corners__AUsedFileWithoutItsIncludeKeepsTheRest() {
     let files = [("lib.scad", "include <nope.scad>\nfunction q()=1;")];
-    assert_eq!(said(&files, "use <lib.scad>\necho(1);"), ["ECHO: 1"]);
+    let out = said(&files, "use <lib.scad>\necho(q());");
+    assert!(out[0].starts_with("WARNING: Can't find include file 'nope.scad'. in file "), "{out:?}");
+    assert_eq!(out[1], "ECHO: 1");
 }
 #[test]
 fn Corners__ALibraryWithoutItsIncludeEndsTheRun() {
