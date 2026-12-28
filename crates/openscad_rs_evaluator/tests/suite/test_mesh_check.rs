@@ -629,6 +629,9 @@ fn MeshCheck__WeldPointsExactAndAcrossCellBoundaries() {
     // Tolerance 0.1: x=0.049 rounds into cell 0 and leans toward cell 1,
     // where a point within reach (1/320) on every axis welds to it and one
     // out of reach on any single axis does not.
+    // Too far out for a grid cell to have a number: only equal points weld.
+    let far = [0.0, 0.0, 0.0, 0.0, 0.0, 2e13, 0.0, 0.0, 3e13, 0.0, 0.0, 1e300, 0.0, 0.0, 2e13, 0.0, 0.0, -1e300];
+    assert_eq!(weld_points(&far, 6, 3, 1e-6), [0, 1, 2, 3, 1, 5]);
     let weld_two = |p: [f64; 6]| weld_points(&p, 2, 3, 0.1);
     assert_eq!(weld_two([0.049, 0.0, 0.0, 0.051, 0.0, 0.0]), [0, 0]);
     assert_eq!(weld_two([0.049, 0.0, 0.0, 0.055, 0.0, 0.0]), [0, 1]);

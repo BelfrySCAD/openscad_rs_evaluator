@@ -499,8 +499,14 @@ pub fn weld_points<T: MeshPrecision>(data: &[T], n: usize, stride: usize, tolera
             continue;
         }
         let scaled = point(i).map(|c| c.to_f64() * inv);
-        let key = scaled.map(|s| s.round() as i64);
+        // Too far out for its cell to have a number (or NaN): doubles are sparser than cells there,
+        // so it welds to its equals only. Its bits are no number a nearer cell has.
+        let far = scaled.map(|s| s.is_nan() || s.abs() >= (1u64 << 60) as f64);
+        let key = [0, 1, 2].map(|a| if far[a] { scaled[a].to_bits() as i64 } else { scaled[a].round() as i64 });
         let lean = [0, 1, 2].map(|a| {
+            if far[a] {
+                return 0;
+            }
             let f = scaled[a] - key[a] as f64;
             i64::from(f > 0.5 - NEAR) - i64::from(f < -0.5 + NEAR)
         });
