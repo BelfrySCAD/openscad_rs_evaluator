@@ -169,6 +169,28 @@ fn LinearExtrude__BadSlicesWarnAndLeaveTheCountToTheDiscretizer() {
     }
 }
 
+// As OpenSCAD 2026.11-RC1, in volume and vertex for vertex: each axis by itself, twisted (51.633
+// before) or not (a mesh with open edges before).
+#[test]
+fn LinearExtrude__ANegativeScaleCountsAsZero() {
+    let body = |args: &str| {
+        eval_src(&format!("linear_extrude(height=10, {args}) square(4);")).bodies.remove(0).body.unwrap()
+    };
+    assert_near!(body("scale=-1, twist=40").volume(), 53.4057, 1e-3);
+    assert_near!(body("scale=[1,-1]").volume(), 80.0, 1e-6);
+    assert_eq!(body("scale=[1,-1]").num_vert(), 51);
+    for (below, zero) in [
+        ("scale=[1,-1]", "scale=[1,0]"),
+        ("scale=[-2,1]", "scale=[0,1]"),
+        ("scale=[-1,-2]", "scale=0"),
+        ("scale=-1, twist=40", "scale=0, twist=40"),
+        ("scale=[-.5,2], twist=90", "scale=[0,2], twist=90"),
+    ] {
+        assert_near!(body(below).volume(), body(zero).volume(), 1e-9);
+        assert_eq!(body(below).num_tri(), body(zero).num_tri(), "{below}");
+    }
+}
+
 #[test]
 fn LinearExtrude__ArgumentsArePositionalInUpstreamsOrder() {
     // height, v, scale, center, twist, slices, segments
