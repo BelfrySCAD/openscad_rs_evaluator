@@ -367,6 +367,25 @@ fn SvgImport__UnclosedOrMismatchedTagsAreAParseError() {
     }
 }
 
+/// Well-formed XML that holds no drawing is an empty one, silently (RC1).
+#[test]
+fn SvgImport__WellFormedXmlThatIsNotSvgImportsNothing() {
+    for xml in [
+        "<foo/>",
+        "<foo>text</foo>",
+        "<html><body>hi</body></html>",
+        r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:rect width="5" height="2"/></s:svg>"#,
+    ] {
+        let path = temp_path("foo.svg");
+        std::fs::write(&path, xml).unwrap();
+        let e = eval_src(&format!("import(\"{path}\"); square(1);"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(e.messages().is_empty(), "{xml}: {:?}", e.messages());
+        let area: f64 = e.bodies.iter().filter_map(|b| b.section.as_ref()).map(|s| s.area()).sum();
+        assert_near!(area, 1.0, 1e-9);
+    }
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 #[test]
 fn SvgImport__UnreadableSvgGetsOpenScadsMessage() {

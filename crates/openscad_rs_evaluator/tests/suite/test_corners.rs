@@ -319,7 +319,7 @@ fn Corners__AHeightMapMayHaveCommentsButNoWords() {
 }
 #[test]
 fn Corners__AnSvgThatIsNoneIsAnError() {
-    let e = reads("a.svg", "<html><body/></html>", "import(\"FILE\");");
+    let e = reads("a.svg", "<html><body></html>", "import(\"FILE\");");
     assert!(e.last_message().contains("ERROR: Error parsing file"), "{:?}", e.messages());
 }
 #[test]
