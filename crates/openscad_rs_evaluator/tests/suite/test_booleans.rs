@@ -2290,6 +2290,17 @@ fn Union2d__TheHolesOfAThinSparseWallAreKept() {
     assert_eq!(cs.num_contour(), 17);
 }
 
+// Not in the C++ tests, as Clipper2 is right there: a speck beyond the rest had its area computed
+// with the wrong sign at some places, was taken for a hole, and all of the union went.
+#[test]
+fn Union2d__ASpeckBesideAShapeDoesNotEmptyTheUnion() {
+    for x in [721, 805, 833, 850] {
+        let u = eval_src(&format!("union() {{ square(500); translate([{x}/3, 900.1]) square(1e-6); }}"));
+        assert_eq!(u.bodies.len(), 1, "{x}");
+        assert_near!(u.bodies[0].flat().area(), 250000.0, 1e-3);
+    }
+}
+
 // BelfrySCAD#1280: closing hairlines left edges of almost no length, and
 // offset(delta=) drew a long spike from some of them. The parts here are well
 // apart, so offsetting their union is offsetting each one.

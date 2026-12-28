@@ -990,23 +990,20 @@ where
 #[inline]
 pub fn area<T>(path: &Path<T>) -> f64
 where
-    T: Copy + ToF64,
+    T: Copy + ToF64 + Num,
 {
     let cnt = path.len();
     if cnt < 3 {
         return 0.0;
     }
 
-    // Use the standard shoelace formula for now - matches what C++ should produce
+    // Differences first, as in C++: a small path far from the origin loses its area, and the sign
+    // of it, when two products of whole coordinates are subtracted.
     let mut area = 0.0;
-    for i in 0..cnt {
-        let j = (i + 1) % cnt;
-        let xi = path[i].x.to_f64();
-        let yi = path[i].y.to_f64();
-        let xj = path[j].x.to_f64();
-        let yj = path[j].y.to_f64();
-
-        area += xi * yj - xj * yi;
+    let mut prev = &path[cnt - 1];
+    for p in path {
+        area += (prev.y + p.y).to_f64() * (prev.x - p.x).to_f64();
+        prev = p;
     }
 
     area * 0.5
@@ -1017,7 +1014,7 @@ where
 #[inline]
 pub fn area_paths<T>(paths: &Paths<T>) -> f64
 where
-    T: Copy + ToF64,
+    T: Copy + ToF64 + Num,
 {
     let mut total_area = 0.0;
     for path in paths {
@@ -1031,7 +1028,7 @@ where
 #[inline]
 pub fn is_positive<T>(poly: &Path<T>) -> bool
 where
-    T: Copy + ToF64,
+    T: Copy + ToF64 + Num,
 {
     area(poly) >= 0.0
 }
