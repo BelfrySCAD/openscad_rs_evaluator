@@ -377,7 +377,7 @@ pub fn repair_mesh<P: MeshPrecision, I: MeshIndex>(
 
 /// How a face without area is taken out.
 enum Sliver {
-    /// Two corners in one place: the second becomes the first.
+    /// Two corners in one place, which become one.
     Needle(u32, u32),
     /// The corner at this index lies on the edge between the other two.
     Flat(usize),
@@ -430,7 +430,8 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
 
         let mut dead = vec![false; tris.len()];
         let mut added: Vec<Tri> = vec![];
-        let mut merge: HashMap<u32, u32> = HashMap::new();
+        // Corners of needles that became one: any number of them can be at one place.
+        let mut one: Vec<usize> = (0..mesh.vert_properties.len() / stride_of(mesh)).collect();
         for (i, kind) in slivers {
             if dead[i] {
                 continue;
@@ -438,7 +439,8 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
             let mid = match kind {
                 Sliver::Needle(keep, gone) => {
                     dead[i] = true;
-                    merge.insert(gone, keep);
+                    let (a, b) = (root(&mut one, keep as usize), root(&mut one, gone as usize));
+                    one[a.max(b)] = a.min(b);
                     report.removed += 1;
                     report.needles += 1;
                     continue;
@@ -464,15 +466,8 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
             report.restitched += 1;
         }
 
-        let resolve = |mut v: u32| {
-            for _ in 0..8 {
-                let Some(to) = merge.get(&v) else { break };
-                v = *to;
-            }
-            v
-        };
         let alive = tris.iter().zip(&dead).filter(|(_, dead)| !**dead).map(|(t, _)| t);
-        let next: Vec<Tri> = alive.chain(&added).map(|f| f.map(resolve)).collect();
+        let next: Vec<Tri> = alive.chain(&added).map(|f| f.map(|v| root(&mut one, v as usize) as u32)).collect();
         if next.len() == tris.len() && added.is_empty() {
             break;
         }

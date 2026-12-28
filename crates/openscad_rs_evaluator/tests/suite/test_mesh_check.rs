@@ -359,6 +359,44 @@ fn SliverStrip__ANeedleIsRemovedWithoutSplittingAnything() {
     assert!(d.manifold());
 }
 
+// A pyramid whose apex is a vertex of its own for each side, with a needle between each side and
+// the next. All of those vertices must become one, whatever order the needles come in: a corner
+// folded a second time used to forget the first, and a chain of more than 8 was given up on.
+#[test]
+fn SliverStrip__AnApexOfManyCoincidentVerticesBecomesOne() {
+    // `apex` says which copy each side has.
+    let check = |apex: &[u32]| {
+        let n = apex.len() as u32;
+        let mut m = build(&[], &[]);
+        for i in 0..n {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / n as f32).sin_cos();
+            m.vert_properties.extend([c, s, 0.0]);
+        }
+        m.vert_properties.extend([0.0, 0.0, 1.0].repeat(apex.len()));
+        let top = |i: u32| n + apex[i as usize];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            m.tri_verts.extend([i, j, top(i)]);
+            m.tri_verts.extend([j, top(j), top(i)]); // the needle
+            if i > 1 {
+                m.tri_verts.extend([0, i, i - 1]); // the base
+            }
+        }
+        // The needles' third edges close the hole at the apex.
+        (2..n).for_each(|i| m.tri_verts.extend([top(0), top(i - 1), top(i)]));
+        assert!(check_mesh(&m).manifold(), "{}", check_mesh(&m).summary());
+        let d = check_mesh(&strip_slivers(&m).0);
+        assert_eq!((d.boundary_edges, d.degenerate_faces), (0, 0), "{apex:?}: {}", d.summary());
+    };
+    // Every order of five.
+    for mut k in 0..120 {
+        let mut left = vec![0, 1, 2, 3, 4];
+        let order: Vec<u32> = (1..=5).rev().map(|n| { let i = k % n; k /= n; left.remove(i) }).collect();
+        check(&order);
+    }
+    check(&[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+}
+
 // Three copies of one position is TWO welds, not one, and the survivor is the
 // lowest-numbered of them. A wrong
 // representative would be silent: the geometry is the same either way, only the indices differ.
