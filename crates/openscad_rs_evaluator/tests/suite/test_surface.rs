@@ -161,3 +161,27 @@ fn Surface__AGridPastTheImportLimitIsRefusedWithAWarning() {
     assert!(!log.is_empty());
     assert!(log[0].contains("has more than 20000000 heights"));
 }
+
+#[test]
+fn BcovSurface__GridsAreReadAsOpenscadReadsThem() {
+    for (text, volume, warns) in [
+        ("1 2\n3 4", 2.5, false),                // the last line needs no newline
+        ("# hi\n1 2\n\n   \n3 4\n", 2.5, false), // comments and blank lines
+        ("1\n2\n3\n", 0.0, false),               // one column
+        ("1 2\n3 x\n4 5\n", 0.0, true),
+        ("1 2x\n3 4\n", 0.0, true),
+        ("1 2\n3 1e999\n", 0.0, true),   // a number no double holds, too big
+        ("1 2\n3 1e-400\n", 0.0, true),  // or too small
+        ("1 2\n3 # 4\n", 0.0, true),     // a comment starts a line or nothing
+        ("1 2\n3 4\n5 x", 0.0, false),   // silent in an unterminated last line
+    ] {
+        let e = surface("a.dat", text, "");
+        let found: f64 = e.bodies.iter().filter_map(|b| b.body.as_ref()).map(|b| b.volume()).sum();
+        assert_near!(found, volume, 1e-9);
+        let expected = format!(
+            "WARNING: Illegal value in '{}': bad lexical cast: source type value could not be interpreted as target",
+            temp_path("a.dat")
+        );
+        assert_eq!(e.messages(), if warns { vec![expected] } else { vec![] }, "{text}");
+    }
+}

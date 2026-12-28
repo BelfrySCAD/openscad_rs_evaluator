@@ -390,23 +390,23 @@ impl Reader {
                 e.kind = value.to_string();
                 continue;
             }
-            let numeric = matches!(number, 10..=16 | 20..=26 | 40..=42 | 50 | 51 | 70);
-            let n = strtod(value.as_bytes());
-            if numeric && (value.is_empty() || n.used != value.len()) {
+            let parsed = parse_dxf_number(number, value);
+            if is_dxf_number(number) && parsed.is_none() {
                 self.warnings.push(format!("Illegal value '{value}'in `{path}'"));
                 continue;
             }
+            let n = parsed.unwrap_or(0.0);
             match number {
                 2 => e.name = value.to_string(),
                 8 => e.layer = value.to_string(),
-                10 | 11 => e.xs.push(n.value),
-                20 | 21 => e.ys.push(n.value),
-                40 => e.g40 = Some(n.value),
-                41 => e.g41 = Some(n.value),
-                42 => e.g42 = Some(n.value),
-                50 => e.g50 = Some(n.value),
-                51 => e.g51 = Some(n.value),
-                70 => e.flags = n.value as i32,
+                10 | 11 => e.xs.push(n),
+                20 | 21 => e.ys.push(n),
+                40 => e.g40 = Some(n),
+                41 => e.g41 = Some(n),
+                42 => e.g42 = Some(n),
+                50 => e.g50 = Some(n),
+                51 => e.g51 = Some(n),
+                70 => e.flags = n as i32,
                 _ => {}
             }
         }

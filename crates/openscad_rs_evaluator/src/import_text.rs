@@ -147,6 +147,21 @@ fn hex(s: &[u8]) -> (f64, usize, bool) {
     (value, len + exp_len, value.is_infinite() || value == 0.0 && mantissa != 0)
 }
 
+/// All of `s` as a number that a normal double can hold: 1e999 and 1e-400 are none, as in OpenSCAD
+/// 2026.11-RC1.
+pub fn parse_number(s: &str) -> Option<f64> {
+    let n = strtod(s.as_bytes());
+    (!s.is_empty() && n.used == s.len() && !n.out_of_range).then_some(n.value)
+}
+/// Is the value of this DXF group code a number? The others are not read.
+pub fn is_dxf_number(code: i64) -> bool {
+    matches!(code, 10..=16 | 20..=26 | 40..=42 | 50 | 51 | 70)
+}
+/// The value of such a code; 70 holds an i32, in plain digits.
+pub fn parse_dxf_number(code: i64, s: &str) -> Option<f64> {
+    if code == 70 { s.parse::<i32>().ok().map(f64::from) } else { parse_number(s) }
+}
+
 /// The number `s` begins with and the bytes it takes, or an error worded as std::stod words it.
 pub fn stod(s: &str) -> Result<(f64, usize), String> {
     let n = strtod(s.as_bytes());

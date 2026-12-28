@@ -77,17 +77,16 @@ fn read_grid(path: &str, text: &str) -> Result<SurfaceData, String> {
         }
         let mut row = vec![];
         for word in words(line) {
-            let n = strtod(word.as_bytes());
-            if n.used < word.len() {
+            let Some(n) = parse_number(word) else {
                 if !line.ends_with('\n') {
                     return Ok(SurfaceData::default()); // OpenSCAD says nothing about a bad last line
                 }
                 return Err(format!(
                     "Illegal value in '{path}': bad lexical cast: source type value could not be interpreted as target"
                 ));
-            }
-            min = min.min(n.value);
-            row.push(n.value);
+            };
+            min = min.min(n);
+            row.push(n);
         }
         grid.push(row);
     }

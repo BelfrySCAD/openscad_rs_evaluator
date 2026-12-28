@@ -290,6 +290,30 @@ fn DxfImport__DecimalCommasWarnAsOpenSCADDoes() {
     assert_eq!(r.messages(), expected);
 }
 
+/// OpenSCAD 2026.11-RC1 takes a number a double cannot hold for no number at all, too small ones
+/// included. Group 70 holds an int, and only that.
+#[test]
+fn DxfImport__NumbersOutOfRangeAreIllegal() {
+    let p = temp_path("range.dxf");
+    let square = line(0.0, 0.0, 5.0, 0.0) + &line(5.0, 0.0, 5.0, 5.0) + &line(5.0, 5.0, 0.0, 5.0) + &line(0.0, 5.0, 0.0, 0.0);
+    for v in ["1e999", "-1e999", "1e-400"] {
+        let open = format!("0\nLINE\n8\n0\n10\n20\n20\n0\n11\n30\n21\n{v}\n");
+        let e = import_file("range.dxf", dxf_file(&format!("{square}{open}")), "");
+        assert_near!(section_of(&e).area(), 25.0, 1e-9);
+        let expected = [
+            format!("WARNING: Illegal value '{v}'in `{p}'"),
+            format!("WARNING: Not enough input values for ENDSEC. in '{p}'"),
+            format!("WARNING: Not enough input values for EOF. in '{p}'"),
+        ];
+        assert_eq!(e.messages(), expected);
+    }
+    for v in ["1e999", "4294967297", "1.0"] {
+        let open = format!("0\nLWPOLYLINE\n8\n0\n70\n{v}\n");
+        let log = import_file("range.dxf", dxf_file(&format!("{square}{open}")), "").messages();
+        assert_eq!(log.first(), Some(&format!("WARNING: Illegal value '{v}'in `{p}'")));
+    }
+}
+
 #[test]
 fn DxfImport__UnsupportedEntitiesAreCountedAfterTheFile() {
     let entities = "0\nSPLINE\n8\n0\n0\nSPLINE\n8\n0\n0\nDIMENSION\n8\n0\n";
@@ -717,6 +741,21 @@ fn DxfDim__IllegalGroupCodeStopsReading() {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0], format!("WARNING: Illegal ID 'xx' in `{path}'"));
         assert!(log[1].contains(&format!("Can't find dimension '{name}'")));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// As OpenSCAD 2026.11-RC1: warned about, and what was read before stays.
+#[test]
+fn BcovDxfDim__AnIllegalValueWarnsAndIsPassedOver() {
+    let path = temp_path("d.dxf");
+    for (code, value) in
+        [(14, "1e999"), (14, "1e-400"), (23, "abc"), (40, "7x"), (41, ""), (70, "1e999"), (70, "1.0")]
+    {
+        let entity = "0\nDIMENSION\n8\n0\n70\n1\n13\n0\n23\n0\n14\n3\n24\n4\n";
+        std::fs::write(&path, dxf_file(&format!("{entity}{code}\n{value}\n"))).unwrap();
+        let log = eval_src(&format!("echo(dxf_dim(\"{path}\"));")).messages();
+        assert_eq!(log, [format!("WARNING: Illegal value '{value}'in `{path}'"), "ECHO: 5".into()]);
     }
     std::fs::remove_file(path).unwrap();
 }

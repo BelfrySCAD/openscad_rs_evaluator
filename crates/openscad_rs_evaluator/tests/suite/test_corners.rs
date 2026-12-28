@@ -348,7 +348,7 @@ fn Corners__ADxfWithLoopsAtBothEndsOfALine() {
 fn Corners__ADxfWithPartsThatAreNotWhole() {
     let square = [[0., 0., 1., 0.], [1., 0., 1., 1.], [1., 1., 0., 0.], [0., 0., f64::INFINITY, 0.]];
     let odd = "0\nVERTEX\n10\n1\n20\n1\n0\nSEQEND\n0\nLINE\n10\n3\n";
-    let e = reads("a.dxf", dxf(&square, odd).replace("inf", "1e999"), "import(\"FILE\");");
+    let e = reads("a.dxf", dxf(&square, odd), "import(\"FILE\");");
     let all = e.messages();
     assert!(all[0].contains("Not enough input values for ENDSEC."), "{all:?}");
     assert!(!is_empty(&e));
