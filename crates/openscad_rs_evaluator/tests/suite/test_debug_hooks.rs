@@ -435,6 +435,25 @@ fn DebugHooksVm__ShowsCompiledLocalsWhileTheyAreInScope() {
     assert_eq!(stops[2].locals, locals(&[("a", "1"), ("b", "2"), ("c", "3"), ("i", "0")]));
 }
 
+// Once the parameter has its value, a variable of its default is gone.
+#[test]
+fn DebugHooksVm__ADefaultsOwnVariableIsNotALocalOfTheFunction() {
+    let (frames, to) = shared();
+    let options = with_hook(move |s| {
+        if s.line == 1 {
+            *to.borrow_mut() = (s.frames)();
+        }
+        DebugAction::default()
+    });
+    let code = "function g(q) = q;\nfunction f(b = let(t = 5) t + 1) =\n  let(c = b) g(c) + 1;\ny = f();\n";
+    run(code, options).1.unwrap();
+    let frames = frames.borrow();
+    assert!(frames.len() >= 2);
+    assert_eq!(fmt_value(&frames[1].locals["b"]), "6");
+    assert_eq!(fmt_value(&frames[1].locals["c"]), "6");
+    assert!(!frames[1].locals.contains_key("t"));
+}
+
 #[test]
 fn DebugHooksVm__EditingACompiledLocalWhilePausedChangesTheResult() {
     let options = with_hook(|s| if s.line == 2 { set("c", 100.0) } else { DebugAction::default() });

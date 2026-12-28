@@ -70,6 +70,7 @@ fn compile_function_like(
         let slot = if is_dyn { 0 } else { c.declare_local(&mut locals, name) };
         c.chunk.params.push(Param { name: name.clone(), slot, is_dyn });
     }
+    let end_of_params = c.chunk.num_slots;
     c.in_body = false;
     for p in params {
         if let Some(default) = &p.default_value {
@@ -84,7 +85,7 @@ fn compile_function_like(
     if self_decl.is_some() {
         c.mark_stop(0, body);
     }
-    c.close_slot_ranges(0, 0);
+    c.close_slots(0..end_of_params, 0); // Not the slots of the defaults, which follow.
     c.finish()
 }
 
@@ -277,12 +278,15 @@ impl<'a> Compiler<'a> {
     }
     /// The names declared since `first` go out of scope. They came into it when first stored.
     fn close_slot_ranges(&mut self, first: usize, start_pc: usize) {
+        self.close_slots(first..self.chunk.num_slots, start_pc);
+    }
+    fn close_slots(&mut self, slots: std::ops::Range<usize>, start_pc: usize) {
         if !self.in_body {
             return;
         }
         let names = &self.chunk.slot_names;
         self.chunk.slot_ranges.resize(names.len(), (-1, -1));
-        for i in first..names.len() {
+        for i in slots.start..slots.end.min(names.len()) {
             if names[i].is_empty() || self.chunk.slot_ranges[i].0 >= 0 {
                 continue;
             }
