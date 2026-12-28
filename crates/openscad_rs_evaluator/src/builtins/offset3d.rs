@@ -1128,29 +1128,51 @@ fn convex_offset(mesh: &Mesh, pieces: &[Solid], d: f64) -> Option<Solid> {
     (within(&all, &planes_of(&hull)) && within(&mesh_of(&hull).v, &faces)).then_some(hull)
 }
 
-fn offset_centred(m: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
-    if d.abs() < 1e-7 * largest(m.bounding_box().size()).max(1.0) {
-        return m.clone(); // Less than can be told apart in a part of this size.
+/// Whether a triangle is less than `width` across.
+fn has_hairline(mesh: &Mesh, width: f64) -> bool {
+    mesh.t.iter().any(|t| {
+        let [a, b, c] = t.map(|v| mesh.v[v]);
+        length(cross(b - a, c - a)) < width * length(b - a).max(length(c - b)).max(length(a - c))
+    })
+}
+
+fn offset_centred(given: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
+    if d.abs() < 1e-7 * largest(given.bounding_box().size()).max(1.0) {
+        return given.clone(); // Less than can be told apart in a part of this size.
     }
     let mut timer = PhaseTimer::new();
-    let mesh = mesh_of(m);
+    let mut mesh = mesh_of(given);
     let scale = max_abs(&mesh.v).max(1.0);
-    let tiny = 1e-9 * m.volume().abs().max((d * d * d).abs());
-    // The shells with any volume, and their genus in all.
-    let shape = |x: &Manifold| {
-        let shells: Vec<Manifold> = x.decompose().into_iter().filter(|c| c.volume().abs() > tiny).collect();
+    let tiny = 1e-9 * given.volume().abs().max((d * d * d).abs());
+    // The shells with more volume than `least`, and their genus in all.
+    let shape = |x: &Manifold, least: f64| {
+        let shells: Vec<Manifold> = x.decompose().into_iter().filter(|c| c.volume().abs() > least).collect();
         (shells.len(), shells.iter().map(|c| c.genus()).sum::<i32>())
     };
-    // The simpler one, if nothing but the triangles changed.
-    let if_same = |new: Solid, old: Solid| {
-        if (new.volume() - old.volume()).abs() <= tiny && shape(&new) == shape(&old) {
-            new
-        } else {
-            old
-        }
+    let same = |new: &Solid, old: &Solid, off: f64, least: f64| {
+        (new.volume() - old.volume()).abs() <= off && shape(new, least) == shape(old, least)
     };
+    // The simpler one, if nothing but the triangles changed.
+    let if_same = |new: Solid, old: Solid| if same(&new, &old, tiny, tiny) { new } else { old };
     // Every piece is a source of its own, and simplify() merges nothing across sources.
     let simplified = |x: Solid| if_same(x.as_original().simplify(0.0).into(), x);
+
+    // A step narrower than the hair the pieces are grown by has no normal to speak of, or one that has
+    // nothing to do with the part, and outward its miter goes anywhere (a 2e-11 nick in a box gave a
+    // volume of 3e9). Taken out first, and only as a whole: with the next narrowest left standing, half
+    // collapsed, that one's normal is no better.
+    let mut m = given.clone();
+    if d > 0.0 && has_hairline(&mesh, 1e-9 * scale) {
+        for hair in [1e-9 * scale, 1e-8 * scale, 1e-7 * scale] {
+            let s: Solid = bare(given).simplify(hair).into();
+            let cleaned = mesh_of(&s);
+            if !has_hairline(&cleaned, 30.0 * hair) && same(&s, given, tiny + hair * given.surface_area(), 0.0) {
+                (m, mesh) = (s, cleaned);
+                break;
+            }
+        }
+    }
+    let m = &m;
 
     let mut pieces = vec![];
     let swept = mode == Offset3DMode::Round && d > 0.0;
