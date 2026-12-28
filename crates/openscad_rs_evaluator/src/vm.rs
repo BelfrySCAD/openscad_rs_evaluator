@@ -898,6 +898,7 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             }
         }
         Op::Cover => ev.cover_hit(&chunk.native_statements[a]),
+        Op::NotCode => return Err(ev.not_code(ins.pos.as_ref().expect("its node"))),
         Op::CheckDebugStatement | Op::NativeCheckDebugExprLevel => {
             let expr_level = ins.op == Op::NativeCheckDebugExprLevel;
             if !expr_level {

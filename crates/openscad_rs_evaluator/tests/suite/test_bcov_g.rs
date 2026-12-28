@@ -390,6 +390,36 @@ fn BcovCompile__ALetVariableIsUnknownToAFunctionCalledBeforeItsAssignment() {
 }
 
 #[test]
+fn BcovCompile__AnExpressionOfAnUnknownKindIsAnInternalErrorAtItsLine() {
+    // A statement where an expression belongs, which no script can bring about.
+    fn edit<T: NodeType>(n: &mut NodeRef) -> &mut T {
+        T::from_data_mut(&mut Arc::get_mut(n).expect("nobody else has it yet").data).unwrap()
+    }
+    fn spoil(e: &mut NodeRef) {
+        let at = || e.position.clone();
+        let filepath = Typed::new(Node::new(NodeKind::StringLiteral, at(), StringLiteral { val: "x".into() }));
+        *e = Node::new(NodeKind::UseStatement, at(), FileStatement { filepath });
+    }
+    let cases: [(&str, fn(&mut NodeRef)); 5] = [
+        ("x = 1;", |n| spoil(&mut edit::<Assignment>(n).expr)),
+        ("x = function() 1;", |n| spoil(&mut edit::<FunctionLiteral>(&mut edit::<Assignment>(n).expr).body)),
+        ("function f() = 1;\nx = f();", |n| spoil(&mut edit::<FunctionDeclaration>(n).expr)),
+        ("module m() { v = 1; }\nm();", |n| {
+            spoil(&mut edit::<Assignment>(&mut edit::<ModuleDeclaration>(n).children[0]).expr)
+        }),
+        ("cube(1);", |n| spoil(&mut edit::<PositionalArgument>(&mut edit::<ModularCall>(n).arguments[0]).expr)),
+    ];
+    for (code, change) in cases {
+        let mut ast = parse_src(code);
+        change(&mut ast[0]);
+        let ctx = EvalContext::make_root(&build_scopes(&ast));
+        let e = evaluate(&mut Evaluator::default(), &ast, &ctx).err().map(|e| e.to_string());
+        let start = "ERROR: internal error: this code could not be compiled in file <string>, line 1";
+        assert!(e.as_ref().is_some_and(|e| e.starts_with(start)), "{code}: {e:?}");
+    }
+}
+
+#[test]
 fn BcovCompile__WithoutAScopeTableALiteralKeepsItsDefiningScope() {
     // Which names are file globals cannot be told then.
     let ast = parse_src("g = 2; a = function(x) x + g; function h(p) = p;");

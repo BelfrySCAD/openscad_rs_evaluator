@@ -99,6 +99,8 @@ pub enum Op {
     AssertPass,
     AssertFail,
     Cover,
+    /// No expression at all: an error.
+    NotCode,
 }
 
 /// Which argument of an assert() is which.

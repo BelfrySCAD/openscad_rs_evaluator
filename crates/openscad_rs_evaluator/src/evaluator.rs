@@ -507,11 +507,14 @@ impl Evaluator {
         self.chunks.insert(key(decl), chunk.clone());
         chunk
     }
+    pub(crate) fn not_code(&mut self, node: &NodeRef) -> EvalError {
+        self.error("internal error: this code could not be compiled", node)
+    }
     /// Of a function literal, compiled together with the code around it.
     pub(crate) fn literal_chunk(&mut self, node: &NodeRef) -> EvalResult<Rc<CompiledChunk>> {
         match self.chunks.get(&key(node)) {
             Some(c) => Ok(c.clone()),
-            None => Err(self.error("internal error: this code could not be compiled", node)),
+            None => Err(self.not_code(node)),
         }
     }
     fn scope_of(&self, node: &Node) -> Option<ScopeId> {
