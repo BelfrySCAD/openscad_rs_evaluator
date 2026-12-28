@@ -263,9 +263,9 @@ fn boundary_loops(tris: &[Tri]) -> Vec<Vec<u32>> {
     loops
 }
 
-/// Turns faces so that neighbours agree. Returns the connected part each face is in, and how many
-/// parts there are.
-fn wind_alike(tris: &mut [Tri]) -> (Vec<usize>, usize) {
+/// Turns faces so that neighbours agree. Returns the connected part each face is in, how many
+/// parts there are, and each edge with a face on it, sorted.
+fn wind_alike(tris: &mut [Tri]) -> (Vec<usize>, usize, Vec<(u64, usize)>) {
     let mut by_edge: Vec<(u64, usize)> = vec![];
     for (i, t) in tris.iter().enumerate() {
         by_edge.extend(edges(t).map(|(a, b)| (edge_key(a, b), i)));
@@ -297,25 +297,20 @@ fn wind_alike(tris: &mut [Tri]) -> (Vec<usize>, usize) {
         }
         parts += 1;
     }
-    (part, parts)
+    (part, parts, by_edge)
 }
 
 /// Turns the parts that are inside out.
 fn face_outward<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>, tris: &mut [Tri], part: &[usize], parts: usize) {
-    if parts == 0 {
-        return;
-    }
-    // Faces that filled a hole count for the first part.
-    let part_of = |i: usize| part.get(i).copied().unwrap_or(0);
     let mut volume = vec![0.0; parts];
     for (i, t) in tris.iter().enumerate() {
         let [a, b, c] = t.map(|v| pos(mesh, v));
-        volume[part_of(i)] += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        volume[part[i]] += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]))
             / 6.0;
     }
     for (i, t) in tris.iter_mut().enumerate() {
-        if volume[part_of(i)] < 0.0 {
+        if volume[part[i]] < 0.0 {
             t.swap(1, 2);
         }
     }
@@ -355,8 +350,11 @@ pub fn repair_mesh<P: MeshPrecision, I: MeshIndex>(
     kept.sort_unstable();
     let mut tris: Vec<Tri> = kept.iter().map(|i| welded[*i]).collect();
 
-    let (part, parts) = wind_alike(&mut tris);
+    let (mut part, parts, by_edge) = wind_alike(&mut tris);
     for ring in boundary_loops(&tris) {
+        // The new faces belong with the one that borders the hole.
+        let border = by_edge.partition_point(|e| e.0 < edge_key(ring[0], ring[1]));
+        part.extend(std::iter::repeat_n(part[by_edge[border].1], ring.len() - 2));
         tris.extend(ring[1..].windows(2).map(|w| [ring[0], w[0], w[1]]));
         report.filled_triangles += ring.len() - 2;
         report.filled_holes += 1;

@@ -199,6 +199,19 @@ fn MeshRepair__WeldsSplitVerticesThatWereFakingAHole() {
     assert_eq!(check_mesh(&fixed).boundary_edges, 0);
 }
 
+// Faces that fill a hole count towards the volume of the piece they close, not of the first one.
+#[test]
+fn MeshRepair__FillsAHoleInALaterPiece() {
+    let mut m = tetra();
+    m.vert_properties.extend([5.0, 0.0, 0.0, 6.0, 0.0, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0]);
+    m.tri_verts.extend([4, 6, 5, 4, 5, 7, 5, 6, 7]); // no [4, 7, 6]
+    let (out, r) = repair_mesh(&m, DEFAULT_WELD_TOLERANCE);
+    assert_eq!(r.filled_holes, 1);
+    assert_eq!(r.reversed_faces, 0);
+    assert!(check_mesh(&out).ok(), "{}", check_mesh(&out).summary());
+    assert!((signed_volume(&out) - 1.0 / 3.0).abs() < 1e-6);
+}
+
 #[test]
 fn MeshRepair__RewindsAReversedFace() {
     let mut m = tetra();
