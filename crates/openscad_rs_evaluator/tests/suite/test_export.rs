@@ -72,6 +72,23 @@ fn ExportStl__NoGeometryThrows() {
     assert!(write_stl(&temp_path("empty.stl"), &[]).is_err());
 }
 
+#[test]
+fn ExportStl__CoordinatesPastSinglePrecisionAreRefused() {
+    // The file would hold infinities. The union of touching parts whose size has no square never ended.
+    let result = |name: &str, code: &str| export_model(&temp_path(name), &bodies_of(code), &Default::default());
+    for code in [
+        "cube(1e39);",
+        "cube(1e155); translate([1e155,0,0]) cube(1e155);",
+        "cube(1e300); translate([1e300,0,0]) cube(1e300);",
+    ] {
+        for name in ["big.stl", "big.off", "big.3mf"] {
+            let said = result(name, code).unwrap_err();
+            assert_eq!(said, "The model is too large to export: a coordinate is past 3.4e38", "{code} {name}");
+        }
+    }
+    assert!(result("big.stl", "cube(3e38);").is_ok());
+}
+
 // -- toRenderableBodies (Phase 6) ------------------------------------------
 
 #[test]

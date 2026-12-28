@@ -242,6 +242,10 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
     let whole = boxes.iter().fold(Box3::new(), |all, b| all.union_box(b));
     let size = whole.size();
     let eps = 1e-9 * length(size);
+    if !eps.is_finite() {
+        // Past 1e153 or so the size has no square, and no hair to grow by.
+        return Solid::batch(OpType::Add, parts);
+    }
     let reach = 10.0 * eps;
     let mut grid = ContactGrid {
         cell_size: size.x.max(size.y).max(size.z).max(1e-9) / 64.0,

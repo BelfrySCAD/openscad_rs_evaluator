@@ -147,6 +147,12 @@ fn merge_bodies(bodies: &[ColoredBody]) -> (MeshGL, Vec<usize>) {
     (join_meshes(united.iter().chain(loose)), open)
 }
 
+/// A mesh file holds single precision, where a larger coordinate is infinite.
+fn refuse_infinite(coords: &[f32]) -> Result<(), String> {
+    let finite = coords.iter().all(|c| c.is_finite());
+    finite.then_some(()).ok_or("The model is too large to export: a coordinate is past 3.4e38".into())
+}
+
 /// Lower case, with its dot; empty when the file name has none.
 fn extension(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -189,6 +195,7 @@ pub fn export_model(path: &str, bodies: &[ColoredBody], opts: &ExportOptions) ->
     };
     if matches!(&*ext, ".stl" | ".off") {
         let (mut mesh, open) = merge_bodies(bodies);
+        refuse_infinite(&mesh.vert_properties)?;
         warnings.extend(open.into_iter().map(open_warning));
         if opts.strip_slivers {
             let (stripped, report) = strip_slivers(&mesh);
@@ -214,6 +221,7 @@ pub fn export_model(path: &str, bodies: &[ColoredBody], opts: &ExportOptions) ->
     if objects.is_empty() {
         return Err(NO_GEOMETRY.into());
     }
+    objects.iter().try_for_each(|o| refuse_infinite(&o.verts))?;
     match &*ext {
         ".3mf" => write_three_mf(path, &objects),
         ".amf" => write_amf(path, &objects),
