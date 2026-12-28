@@ -264,7 +264,7 @@ struct Gate {
 }
 struct Wrapper<'a> {
     oracle: &'a Oracle,
-    alpha2: f64,
+    alpha: f64,
     offset: f64,
     pts: Vec<Vec3>,
     cells: Vec<Tet>,
@@ -406,7 +406,7 @@ impl Wrapper<'_> {
                 continue;
             }
             let width = self.min_empty_r2(cell, face);
-            if width > self.alpha2 {
+            if width > self.alpha * self.alpha {
                 self.gates.push(Gate { width, cell: id, face, generation: cell.generation });
             }
         }
@@ -452,7 +452,10 @@ impl Wrapper<'_> {
     }
 
     /// False when it had to stop, unfinished.
-    fn run(&mut self, lo: Vec3, hi: Vec3, ev: &Evaluator) -> EvalResult<bool> {
+    fn run(&mut self, ev: &Evaluator) -> EvalResult<bool> {
+        // Room for the skin, and for the ball to pass all round it.
+        let margin = 2.0 * (self.alpha + self.offset);
+        let (lo, hi) = (self.oracle.nodes[0].lo - vec3(margin), self.oracle.nodes[0].hi + vec3(margin));
         let mid = (lo + hi) * 0.5;
         let far = length(hi - lo) * 1000.0;
         let corners = [(far, far, far), (-far, -far, far), (-far, far, -far), (far, -far, -far)];
@@ -466,7 +469,7 @@ impl Wrapper<'_> {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             f64::from((seed >> 8) % 1000) * 1e-9
         };
-        let size = length(hi - lo);
+        let size = length(hi - lo).min(1e5 * margin); // so a corner keeps outside the skin
         for i in 0..8 {
             let p = [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
             let moved = Vec3::new(jitter(), jitter(), jitter());
@@ -636,11 +639,9 @@ pub fn generate_alpha_wrap(
     let Some(alpha) = number("alpha", default_alpha(&oracle, &cloud, length(hi - lo))) else { return Ok(bodies) };
     let Some(offset) = number("offset", DEFAULT_OFFSET * alpha) else { return Ok(bodies) };
 
-    // Room for the skin, and for the ball to pass all round it.
-    let margin = vec3(2.0 * (alpha + offset));
     let mut wrap = Wrapper {
         oracle: &oracle,
-        alpha2: alpha * alpha,
+        alpha,
         offset,
         pts: vec![],
         cells: vec![],
@@ -649,7 +650,7 @@ pub fn generate_alpha_wrap(
         hint: 0,
         in_cavity: vec![],
     };
-    if !wrap.run(lo - margin, hi + margin, ev)? {
+    if !wrap.run(ev)? {
         ev.warn(&format!("alpha_wrap: stopped after {MAX_POINTS} points; alpha is too small for this model"), pos);
         return Ok(bodies);
     }
@@ -674,7 +675,7 @@ mod tests {
         let oracle = Oracle::new(vec![[v(0., 0., 0.), v(1., 0., 0.), v(0., 1., 0.)]]);
         let wrap = Wrapper {
             oracle: &oracle,
-            alpha2: 1.0,
+            alpha: 1.0,
             offset: 0.25,
             pts: vec![],
             cells: vec![],

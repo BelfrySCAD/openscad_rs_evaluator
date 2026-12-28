@@ -231,3 +231,18 @@ fn AlphaWrap__ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs() {
         assert!(skin.volume() > 0.3 * area * length, "{call}");
     }
 }
+
+#[test]
+fn AlphaWrap__FarApartPointsWithASmallOffsetAreBothWrapped() {
+    // The box round them was moved by up to a millionth of their distance,
+    // which left the first point outside it.
+    let e = eval_src("alpha_wrap(1e-4, 1e-4, points=[[0,0,0],[1000,1000,1000]]);");
+    let mut specks = sole_body(&e).decompose();
+    assert_eq!(specks.len(), 2);
+    specks.sort_by(|a, b| a.bounding_box().min.x.total_cmp(&b.bounding_box().min.x));
+    for (speck, at) in specks.iter().zip([0.0, 1000.0]) {
+        let (least, most) = distances_from(&speck.get_mesh_gl64(-1), [at; 3], [at + 1e-9; 3]);
+        assert_near!(least, 1e-4, 1e-6);
+        assert_near!(most, 1e-4, 1e-6);
+    }
+}
