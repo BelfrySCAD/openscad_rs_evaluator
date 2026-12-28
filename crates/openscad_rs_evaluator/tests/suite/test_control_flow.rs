@@ -718,6 +718,30 @@ fn ExprEvalFunctionCall__CallingANonFunctionVariableWarnsAndIsUndef() {
     assert!(warnings.last().unwrap().contains("Ignoring unknown function 'x'"));
 }
 
+// Checked against OpenSCAD: a callee that is not a name is described by its type.
+#[test]
+fn ExprEvalFunctionCall__CallingAComputedNonFunctionNamesItsType() {
+    let code = "echo((5)(4), (undef)(4), (\"a\")(4), (true)(4), ([1])(4), ([0:1])(4), (object(a=1))(4));
+                function f(q) = q ? 3 : [1, 2][0](1);
+                echo(f(false), (5)(1)(2));";
+    let out: Vec<String> =
+        run_script(code).messages().iter().map(|m| m.split(" in file ").next().unwrap().into()).collect();
+    assert_eq!(out, [
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on undefined",
+        "WARNING: Can't call function on string",
+        "WARNING: Can't call function on bool",
+        "WARNING: Can't call function on vector",
+        "WARNING: Can't call function on range",
+        "WARNING: Can't call function on object",
+        "ECHO: undef, undef, undef, undef, undef, undef, undef",
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on number",
+        "WARNING: Can't call function on undefined",
+        "ECHO: undef, undef",
+    ]);
+}
+
 #[test]
 fn EchoStatement__RendersItsChildren() {
     // `echo("x") cube();` -- echo used as a statement PREFIX. The reference

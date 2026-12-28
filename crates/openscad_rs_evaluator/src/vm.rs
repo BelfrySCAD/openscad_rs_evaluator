@@ -1012,10 +1012,12 @@ fn call_dynamic(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, 
     let callee = args.next().unwrap_or_default();
     let named = named_values(site, args);
     let Some(closure) = callee.as_closure() else {
-        if !site.name.is_empty() {
-            let text = format!("Ignoring unknown function '{}'", site.name);
-            shown(ev, f, |ev, _| ev.warn(&text, ins.position()));
-        }
+        let text = if site.name.is_empty() {
+            format!("Can't call function on {}", osc_type_name(&callee))
+        } else {
+            format!("Ignoring unknown function '{}'", site.name)
+        };
+        shown(ev, f, |ev, _| ev.warn(&text, ins.position()));
         f.stack.push(Value::Undef);
         return Ok(Step::Next);
     };

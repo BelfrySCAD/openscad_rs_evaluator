@@ -148,8 +148,9 @@ fn Corners__AModuleLiteralInTwoFunctionsSeesTheParametersOfBoth() {
     assert_near!(volume(&e), 24, 1e-9);
 }
 #[test]
-fn Corners__CallingWhatIsNoFunctionSaysNothing() {
-    assert_eq!(says("echo((5)(3)); echo([1][0](2));"), ["ECHO: undef", "ECHO: undef"]);
+fn Corners__CallingWhatIsNoFunctionSaysWhatItIs() {
+    let warning = "WARNING: Can't call function on number in file <string>, line 1";
+    assert_eq!(says("echo((5)(3)); echo([1][0](2));"), [warning, "ECHO: undef", warning, "ECHO: undef"]);
 }
 #[test]
 fn Corners__AFunctionPrintsItsDefaultsAndItsLists() {
