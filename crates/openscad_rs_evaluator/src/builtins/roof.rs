@@ -159,6 +159,12 @@ fn diagram(edges: &[OutlineEdge]) -> Result<(Vec<Cell>, Vec<HalfEdge>, Vertices)
     Ok((d.cells().iter().map(cell).collect(), half_edges, vertices))
 }
 
+/// Above 0 where an outline turns left at `p`, below where it turns right; exact on the grid.
+fn turn(prev: Vec2, p: Vec2, next: Vec2) -> i64 {
+    let steps = |q: Vec2| (q.x as i64 - prev.x as i64, q.y as i64 - prev.y as i64);
+    let ((ax, ay), (bx, by)) = (steps(p), steps(next));
+    ax * by - ay * bx
+}
 /// The inside is on the left of it.
 struct OutlineEdge {
     a: Vec2,
@@ -189,15 +195,16 @@ impl Parabola {
     }
 }
 struct VoronoiRoof {
-    contours: Contours,
     edges: Vec<OutlineEdge>,
-    /// The outline's edges at each of its corners.
-    corner_edges: HashMap<Place, Vec<usize>>,
+    /// The corners where the outline turns right.
+    reflex: HashSet<Place>,
     fa: f64,
     fs: f64,
     mesh: RoofMesh,
     cells: Vec<Cell>,
     half_edges: Vec<HalfEdge>,
+    /// The diagram's own vertices, and where they are on the roof.
+    vertices: Vertices,
     tops: Vec<Top>,
     /// The roof's vertices along the edges asked for so far, by the first of the two half edges.
     paths: HashMap<usize, Vec<usize>>,
@@ -205,23 +212,26 @@ struct VoronoiRoof {
 impl VoronoiRoof {
     /// 2^-20 of the outline's size.
     const TOLERANCE: f64 = 1024.0;
+    /// More pieces of one curve than these are nothing but memory.
+    const PIECES: f64 = 4096.0;
 
-    fn build(contours: Contours, to_world: f64, fa: f64, fs: f64) -> Result<Solid, BvError> {
+    fn build(contours: &Contours, to_world: f64, fa: f64, fs: f64) -> Result<Solid, BvError> {
         let mut edges = vec![];
-        let mut corner_edges: HashMap<Place, Vec<usize>> = HashMap::new();
-        for c in &contours {
-            for (i, a) in c.iter().enumerate() {
+        let mut reflex = HashSet::new();
+        for c in contours {
+            for (i, &a) in c.iter().enumerate() {
                 let b = c[(i + 1) % c.len()];
-                corner_edges.entry(place(*a)).or_default().push(edges.len());
-                corner_edges.entry(place(b)).or_default().push(edges.len());
-                edges.push(OutlineEdge { a: *a, b });
+                if turn(c[(i + c.len() - 1) % c.len()], a, b) < 0 {
+                    reflex.insert(place(a));
+                }
+                edges.push(OutlineEdge { a, b });
             }
         }
         let (cells, half_edges, vertices) = diagram(&edges)?;
         let mesh = RoofMesh::new(to_world);
         let (tops, paths) = (vec![], HashMap::new());
-        let mut roof = VoronoiRoof { contours, edges, corner_edges, fa, fs, mesh, cells, half_edges, tops, paths };
-        roof.place_vertices(&vertices);
+        let mut roof = VoronoiRoof { edges, reflex, fa, fs, mesh, cells, half_edges, vertices, tops, paths };
+        roof.place_vertices();
         for c in 0..roof.cells.len() {
             let Some(first) = roof.cells[c].edge else { continue };
             let ring = roof.ring(first);
@@ -232,7 +242,7 @@ impl VoronoiRoof {
             }
         }
         let floor: Vec<Vec<usize>> =
-            roof.contours.iter().map(|c| c.iter().map(|p| roof.mesh.vertex(*p, 0.0)).collect()).collect();
+            contours.iter().map(|c| c.iter().map(|p| roof.mesh.vertex(*p, 0.0)).collect()).collect();
         roof.mesh.fill(&floor, false);
         Ok(roof.mesh.build())
     }
@@ -265,8 +275,8 @@ impl VoronoiRoof {
 
     /// Where each vertex of the diagram is on the roof. Those that a hairline joins share one place:
     /// under an apex the grid scatters the one point into a knot of them.
-    fn place_vertices(&mut self, vertices: &Vertices) {
-        let raw: Vec<Top> = vertices.iter().map(|(p, first)| self.top(*p, *first)).collect();
+    fn place_vertices(&mut self) {
+        let raw: Vec<Top> = self.vertices.iter().map(|(p, first)| self.top(*p, *first)).collect();
         let mut parent: Vec<usize> = (0..raw.len()).collect();
         fn root(parent: &mut [usize], mut i: usize) -> usize {
             while parent[i] != i {
@@ -281,8 +291,12 @@ impl VoronoiRoof {
             if a == b || length_2(raw[i0].p - raw[i1].p) >= Self::TOLERANCE {
                 continue;
             }
-            // A corner of the outline stays, or else the highest.
-            if raw[a].z == 0.0 || (raw[b].z != 0.0 && raw[a].z > raw[b].z) {
+            // The corners of the outline stay, each by itself: the floor has them all.
+            if raw[a].z == 0.0 || raw[b].z == 0.0 {
+                continue;
+            }
+            // Of others the highest stays.
+            if raw[a].z > raw[b].z {
                 parent[b] = a;
             } else {
                 parent[a] = b;
@@ -295,7 +309,7 @@ impl VoronoiRoof {
         let mut e = first;
         loop {
             let cell = &self.cells[self.half_edges[e].cell];
-            if cell.is_corner() && length_2(p - self.corner(cell)) < Self::TOLERANCE {
+            if cell.is_corner() && length_2(p - self.corner(cell)) < Self::TOLERANCE / 4.0 {
                 return Top { p: self.corner(cell), z: 0.0 };
             }
             z = z.min(self.distance(cell, p));
@@ -319,7 +333,7 @@ impl VoronoiRoof {
             if let Some(arc) = self.parabola(key) {
                 let by_angle = arc.sweep.abs() * 180.0 / PI / (2.0 * self.fa);
                 let by_length = length_2(self.tops[v1].p - self.tops[v0].p) * self.mesh.to_world / self.fs;
-                let pieces = (larger(by_angle, by_length).ceil() as i32).max(1);
+                let pieces = larger(by_angle, by_length).clamp(1.0, Self::PIECES).ceil() as i32;
                 for i in 1..pieces {
                     let Top { p, z } = arc.at(i, pieces);
                     path.push(self.mesh.vertex(p, z));
@@ -360,43 +374,26 @@ impl VoronoiRoof {
         let (a, b) = (from - focus, to - focus);
         Some(Parabola { focus, n, h, start: a.y.atan2(a.x), sweep: cross2(a, b).atan2(dot2(a, b)) })
     }
-    /// A point on an edge, away from its ends. It tells whether the edge is inside the outline, so it
-    /// does without `path`: outside, a curve can be 10^5 times as long as the outline, in as many pieces.
-    fn sample(&self, e: usize) -> Option<Vec2> {
-        let (v0, v1) = self.ends(e)?;
-        Some(self.parabola(e).map_or((self.tops[v0].p + self.tops[v1].p) * 0.5, |arc| arc.at(1, 2).p))
-    }
-    /// Whether `p`, nearer to this corner than to any edge, is inside the outline: the next edge
-    /// clockwise round the corner says so.
-    fn is_inside_at_corner(&self, corner: Vec2, p: Vec2) -> bool {
-        let w = p - corner;
-        let (mut best, mut inside) = (f64::INFINITY, false);
-        for id in &self.corner_edges[&place(corner)] {
-            let e = &self.edges[*id];
-            let leaves = e.a == corner;
-            let u = if leaves { e.b - e.a } else { e.a - e.b };
-            let turn = positive(cross2(u, w).atan2(dot2(u, w)));
-            if turn < best {
-                (best, inside) = (turn, leaves);
-            }
-        }
-        inside
-    }
+    /// Round an inward corner, a fan to each edge of its cell. A corner's cell lies where the outline takes
+    /// up more than half a turn, so any other corner's is outside.
     fn corner_cone(&mut self, cell: usize, ring: &[usize]) {
         let corner = self.corner(&self.cells[cell]);
         let apex = self.mesh.vertex(corner, 0.0);
+        if !self.reflex.contains(&place(corner)) {
+            return;
+        }
         for &e in ring {
-            if self.sample(e).is_some_and(|p| self.is_inside_at_corner(corner, p)) {
-                for w in self.path(e).windows(2) {
-                    self.mesh.triangle(apex, w[0], w[1]);
-                }
+            for w in self.path(e).windows(2) {
+                self.mesh.triangle(apex, w[0], w[1]);
             }
         }
     }
     /// Over an edge of the outline: what is between it and the run of the cell's edges inside.
     fn edge_slope(&mut self, cell: usize, ring: &[usize]) {
         let OutlineEdge { a, b } = self.edges[self.cells[cell].source];
-        let is_inner = |e: &usize| self.sample(*e).is_some_and(|p| cross2(b - a, p - a) > 0.0);
+        // By the diagram's own vertices, which have not been moved together.
+        let side = |v: usize| cross2(b - a, self.vertices[v].0 - a);
+        let is_inner = |e: &usize| self.ends(*e).is_some_and(|(v0, v1)| side(v0) + side(v1) > 0.0);
         let inner: Vec<bool> = ring.iter().map(is_inner).collect();
         let n = ring.len();
         let starts = (0..n).filter(|i| inner[*i] && !inner[(i + n - 1) % n]);
@@ -438,16 +435,14 @@ fn touching_corners(contours: &Contours) -> HashSet<Place> {
 /// Drops the corners where a contour runs straight on or doubles back. Those in `keep` stay where it
 /// runs straight on.
 fn drop_straight_corners(c: &mut Vec<Vec2>, keep: &HashSet<Place>) {
-    let steps = |p: Vec2, q: Vec2| (q.x as i64 - p.x as i64, q.y as i64 - p.y as i64);
     let mut changed = true;
     while changed && c.len() >= 3 {
         changed = false;
         let mut i = 0;
         while i < c.len() && c.len() >= 3 {
             let (prev, next) = (c[(i + c.len() - 1) % c.len()], c[(i + 1) % c.len()]);
-            let ((ax, ay), (bx, by)) = (steps(prev, c[i]), steps(prev, next));
             let kept = keep.contains(&place(c[i])) && dot2(c[i] - prev, next - c[i]) > 0.0;
-            if ax * by == ay * bx && !kept {
+            if turn(prev, c[i], next) == 0 && !kept {
                 c.remove(i);
                 changed = true;
             }
@@ -659,7 +654,7 @@ fn voronoi_roof(section: &Section, fa: f64, fs: f64) -> Result<Solid, String> {
         if contours.is_empty() {
             return Ok(Solid::default());
         }
-        last = VoronoiRoof::build(contours, 1.0 / to_grid, larger(fa, 0.01), larger(fs, 0.01));
+        last = VoronoiRoof::build(&contours, 1.0 / to_grid, larger(fa, 0.01), larger(fs, 0.01));
         if last.as_ref().is_ok_and(|body| body.status() == MeshError::NoError && !body.is_empty()) {
             break;
         }

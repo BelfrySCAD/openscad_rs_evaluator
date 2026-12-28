@@ -631,7 +631,7 @@ fn Roof__VoronoiRoofIgnoresFarVoronoiVertices() {
 
 // Axis-aligned rectangles: a clean outline, but rounded to the grid four
 // sites are all but equidistant at one point, and Boost's builder leaves a
-// cell with no finite edges. A coarser grid rounds it differently.
+// cell with no finite edges. Turned a little, it is rounded differently.
 // OpenSCAD 2026.02.01 draws nothing here either; the integral of the
 // distance to the outline is 1.348 (the faceted cone sits a little above).
 #[test]
@@ -672,6 +672,23 @@ fn Roof__StraightRoofOfHolesTouchingTheOutline() {
     expect_roof("difference() { square(10); polygon([[10,1],[9,9],[9,0]]); polygon([[3,7],[4,0],[6,4]]); }", 69.398916, 2.636039, 1e-6);
     // Holes touching a side with a corner: the floor under them must not be filled in either.
     expect_roof("difference() { square(10); polygon([[7,5],[0,7],[9,8]]); translate([4,9]) square([2,1]); }", 78.824202, 3.0098076, 1e-6);
+}
+
+// Near-degenerate outlines. The volumes are the integral of the distance to
+// the outline (of the 45-degree planes for method="straight"), on a grid.
+
+// The left side turns by a hair at [0,100], so the inside of the cone over
+// that corner is a sliver 0.0022 wide. It was taken for the outside, where the
+// curves run 10^5 times as far, and the roof never ended, eating memory.
+#[test]
+fn Roof__VoronoiRoofOfANearlyStraightCornerStaysBounded() {
+    let _ = try_eval_src("roof() polygon([[100-0.0004,100],[100,300],[40,300],[-0.0022,200],[0,100],[0,0]]);", EvalOptions::default()); // ends
+}
+
+// Curves are cut into at most 2^12 pieces, whatever $fs asks for.
+#[test]
+fn Roof__VoronoiRoofOfAHugeOutlineStaysBounded() {
+    expect_voronoi_roof("scale(1e7) polygon([[0,0],[6,0],[6,2],[2,2],[2,6],[0,6]]);", 9.424e21, 1.1716e7, 1e-3 * 1e7);
 }
 
 #[test]
