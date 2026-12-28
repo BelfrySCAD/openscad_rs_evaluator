@@ -715,6 +715,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             }
         }
         Op::ProfileTimeStart => {
+            let node = ins.pos.as_ref().expect("the profile_time()");
+            ev.warn_unexpected_args(&["label"], &node.as_::<ArgsBody>().arguments, None);
             let args = f.stack.split_off(f.stack.len() - ins.b as usize);
             let given = [ins.a, ins.c].into_iter().filter_map(|i| args.get(usize::try_from(i).ok()?));
             let label = given.clone().find(|v| !v.is_undef()).cloned();

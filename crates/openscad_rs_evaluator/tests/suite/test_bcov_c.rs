@@ -890,10 +890,12 @@ s() {kids}"
 #[test]
 fn BcovExtensions__ProfileTimeLabelFromNamedOrFirstPositional() {
     let log = run("x = profile_time(z = 1, label = \"L\") 5;\ny = profile_time(\"P\", \"Q\") 6;\necho(x, y);");
-    assert_eq!(log.len(), 3);
-    assert!(log[0].starts_with("PROFILE: L: "));
-    assert!(log[1].starts_with("PROFILE: P: "));
-    assert_eq!(log[2], "ECHO: 5, 6");
+    assert_eq!(log.len(), 5);
+    assert_eq!(log[0], "WARNING: variable \"z\" not specified as parameter");
+    assert!(log[1].starts_with("PROFILE: L: "));
+    assert_eq!(log[2], "WARNING: Too many unnamed arguments supplied");
+    assert!(log[3].starts_with("PROFILE: P: "));
+    assert_eq!(log[4], "ECHO: 5, 6");
 }
 
 #[test]

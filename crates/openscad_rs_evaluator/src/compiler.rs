@@ -452,10 +452,11 @@ impl<'a> Compiler<'a> {
                 }
                 NodeKind::ProfileTimeOp => {
                     a.arguments.iter().for_each(|x| self.expr(arg_expr(x), locals, false));
-                    let find = |f: &dyn Fn(&NodeRef) -> bool| a.arguments.iter().position(f).map_or(-1, |i| i as i32);
-                    let at = self.emit(Op::ProfileTimeStart, 0, a.arguments.len());
-                    self.out[at].a = find(&|x| arg_name(x).is_some_and(|n| *n == *"label"));
-                    self.out[at].c = find(&|x| arg_name(x).is_none());
+                    let index = |i: Option<usize>| i.map_or(-1, |i| i as i32);
+                    let at = self.emit_at(Op::ProfileTimeStart, 0, a.arguments.len(), node);
+                    // The last label, unless it is undef; then the first argument without a name.
+                    self.out[at].a = index(a.arguments.iter().rposition(|x| arg_name(x).is_some_and(|n| *n == *"label")));
+                    self.out[at].c = index(a.arguments.iter().position(|x| arg_name(x).is_none()));
                     // Not a tail call: the clock stops after it.
                     self.expr(&a.body, locals, false);
                     self.emit_at(Op::ProfileTimeEnd, 0, 0, node);
