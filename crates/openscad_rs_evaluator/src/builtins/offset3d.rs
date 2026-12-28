@@ -616,13 +616,13 @@ impl<'a> Builder<'a> {
             pts.iter().enumerate().map(|(i, p)| (dot(*p, u), dot(*p, w), i)).collect();
         flat.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let tol = 1e-12 * self.scale * self.scale;
-        let turns = |o: usize, a: usize, b: usize| {
+        let turn = |o: usize, a: usize, b: usize| {
             let (o, a, b) = (flat[o], flat[a], flat[b]);
-            (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0) > tol
+            (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
         };
         let mut hull: Vec<usize> = vec![];
         let mut add = |i: usize, least: usize| {
-            while hull.len() >= least && !turns(hull[hull.len() - 2], hull[hull.len() - 1], i) {
+            while hull.len() >= least && turn(hull[hull.len() - 2], hull[hull.len() - 1], i) <= 0.0 {
                 hull.pop();
             }
             hull.push(i);
@@ -633,6 +633,19 @@ impl<'a> Builder<'a> {
             add(i, lower + 1);
         });
         hull.pop();
+        // Only now those on a side but for rounding. The walk above cannot drop them: where a side runs
+        // along w its order is up to rounding too, and a midpoint that came before a corner took the
+        // corner out.
+        let mut i = 0;
+        while i < hull.len() && hull.len() > 2 {
+            let n = hull.len();
+            if turn(hull[(i + n - 1) % n], hull[i], hull[(i + 1) % n]) > tol {
+                i += 1;
+            } else {
+                hull.remove(i);
+                i = i.saturating_sub(1);
+            }
+        }
         hull.iter().map(|i| pts[flat[*i].2]).collect()
     }
 
