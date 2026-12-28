@@ -451,6 +451,37 @@ fn PolyhedronFaces__ADegenerateFaceDoesNotThrowOrHang() {
     assert_eq!(e.bodies.len(), 1);
 }
 
+#[test]
+fn PolyhedronFaces__FacesTooLargeForSinglePrecisionAreSplit() {
+    // The tessellator works in floats: at 1e25 its products overflow, and it went on for ever.
+    for s in ["1e10", "1e25", "1e39", "1e150"] {
+        let e = eval_src(&format!("s = {s}; {}", r#"
+            L = [[0,0],[2,0],[2,1],[1,1],[1,2],[0,2]];
+            r = render() { polyhedron([for (z=[0,1], p=L) [p.x, p.y, z] * s],
+                [[0,1,2,3,4,5], [11,10,9,8,7,6], for (i=[0:5]) let(j=(i+1)%6) [i, i+6, j+6, j]]); };
+            echo(r.genus, r.dim, len(r.faces), abs(r.boundingbox[1].x / s - 2) < 1e-9);"#));
+        assert_eq!(e.messages(), ["ECHO: 0, 3, 20, true"], "{s}");
+    }
+}
+
+#[test]
+fn PolyhedronFaces__AThinFaceFarFromTheOriginKeepsItsSide() {
+    // Tetrahedra with one edge split into a face 1e-12 wide, which the tessellator cannot cover.
+    // |det| / 6, as OpenSCAD has it.
+    let solid = "module v(o,A,B,C,d,e,w) let(m = o + A/2) polyhedron([o,m+w*d,o+A,m+w*e,o+B,o+C], \
+                 [[4,2,3,0],[5,0,1,2],[3,2,1,0],[5,4,0],[4,5,2]]);";
+    for (args, want) in [
+        ("[1e4+12,1e4-18,1e4+4], [-8,2,-14], [-8,16,6], [16,-8,10], [2,0,-1], [1,0,-3], pow(2,-36)", 1376.0 / 6.0),
+        ("[1e4+11,1e4+14,1e4-5], [-16,-18,-16], [-12,-10,-10], [14,-8,-4], [1,1,3], [-1,-1,-1], pow(2,-40)", 248.0 / 6.0),
+        ("[1e3,1e3,1e3], [14,6,2], [0,20,0], [0,0,20], [0,-1,0], [0,0,1], pow(2,-40)", 5600.0 / 6.0),
+    ] {
+        let e = eval_src(&format!("{solid} v({args});"));
+        assert_eq!(e.bodies.len(), 1);
+        assert!(!e.bodies[0].is_display_only());
+        assert_near!(e.bodies[0].solid().volume(), want, 1e-6);
+    }
+}
+
 // -- 2D minkowski ---------------------------------------------------------
 
 // minkowski() used to drop 2D sections on the floor, silently: this
