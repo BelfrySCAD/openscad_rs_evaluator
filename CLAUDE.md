@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_cpp_parser`
+A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `97a84e3`) and `openscad_cpp_parser`
 (commit `207b98e`). `README.md` has the layout and the commands.
 
 ## Rules
@@ -44,9 +44,11 @@ A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_
 ## Known differences from C++
 
 - `clipper2-rust` stays at 1.3.0. 2.x finds crossings in another way and leaves spikes in 2D unions.
-  It is a patched copy, `vendor/clipper2-rust`: 1.3.0 can fill a small hole of a union (its `PATCH.md`).
-- C++ on arm64 fuses multiply-adds and Rust does not, so last digits differ. To compare, build the
-  C++ with `-ffp-contract=off`.
+  It is a patched copy, `vendor/clipper2-rust`: 1.3.0 can fill a small hole of a union, or lose all
+  of it (its `PATCH.md`).
+- C++ on arm64 fuses multiply-adds and Rust does not, so last digits differ, and a 2D union of
+  near-degenerate outlines can cover a little more or less. To compare, build the C++ with
+  `-ffp-contract=off`.
 - `manifold-rust` (`vendor/`, patched for speed: its `PATCH.md`) ports Manifold 3.5.4: `minkowski()`, `offset3d()` and `simplify()` can give other
   triangles.
 - `text()`: a few fonts kern or hint a little differently (`harfrust`, `skrifa`).
@@ -54,6 +56,9 @@ A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_
   the first. The holes can be filled in another way.
 - `roof()` of an outline that crosses itself or has points a hair apart can come out in another way.
 - `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
+- `text()` does not read a font file that is a bare CFF table or a Bitstream PFR. C++ does.
+- `surface()` refuses a PNG with a wrong checksum. C++ reads it.
 - `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap` has no Rust test: there is no such pool.
 - A string is always valid UTF-8: a byte of a source that is not becomes U+FFFD when it is read. So `ord()`
   gives 65533 where C++ warns, and `BuiltinArgDiagnostics__OrdRejectsInvalidUtf8` has no Rust test.
+- `OscEqual__ANullListOrObjectEqualsNothing` has no Rust test: a list or an object is never null.
