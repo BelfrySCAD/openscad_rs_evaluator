@@ -198,8 +198,6 @@ pub fn collect_coverable(roots: &[NodeRef], extra: &[NodeRef]) -> Vec<Coverable>
         let _ = walk(root, &mut |v| {
             match v {
                 Visit::Block(stmts) => stmts.iter().for_each(|s| marks.statement(s, false)),
-                // ponytail: what a module literal holds is not reported; walk into it to change that.
-                Visit::Node(n) if n.kind() == NodeKind::ModuleLiteral => return Next::Past,
                 Visit::Node(n) => {
                     marks.look_into(n);
                     if let Some((kind, arm)) = marks.0.remove(&Arc::as_ptr(n)) {

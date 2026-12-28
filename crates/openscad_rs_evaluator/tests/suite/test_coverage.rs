@@ -92,6 +92,17 @@ fn Coverage__BodiesForModulesFunctionsAndLiterals() {
 }
 
 #[test]
+fn Coverage__ModuleLiteralsAreBodies() {
+    let r = cover("a = object(m = module() { cube(1); });\nb = module(x = true ? 1 : 2) { sphere(x); };\na.m();\n");
+    assert_eq!(hits(&r, 1, Body), Some(1));
+    assert_eq!(hits(&r, 2, Body), Some(0));
+    assert_eq!(count(&r, Body), 2);
+    assert_eq!(count(&r, Branch), 2, "the ternary in the second one's default");
+    let statements: Vec<u32> = r.spans.iter().filter(|s| s.kind == Statement).map(|s| s.hits).collect();
+    assert_eq!(statements, [1, 1, 1, 0, 1], "a, its cube, b, its sphere, the call");
+}
+
+#[test]
 fn Coverage__ComprehensionArms() {
     let r = cover("a = [for (i = [0:3]) if (i % 2 == 0) i else -i];\nb = [for (i = [0:3]) if (i > 10) i];\n");
     assert_eq!(count(&r, Branch), 3);
