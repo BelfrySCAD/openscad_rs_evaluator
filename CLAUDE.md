@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `97a84e3`) and `openscad_cpp_parser`
+A Rust port of `openscad_cpp_evaluator` 1.76.0 (commit `97a84e3`) and `openscad_cpp_parser`
 (commit `207b98e`). `README.md` has the layout and the commands.
 
 ## Rules
@@ -58,7 +58,17 @@ A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `97a84e3`) and `openscad_
 - `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
 - `text()` does not read a font file that is a bare CFF table or a Bitstream PFR. C++ does.
 - `surface()` refuses a PNG with a wrong checksum. C++ reads it.
-- `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap` has no Rust test: there is no such pool.
 - A string is always valid UTF-8: a byte of a source that is not becomes U+FFFD when it is read. So `ord()`
-  gives 65533 where C++ warns, and `BuiltinArgDiagnostics__OrdRejectsInvalidUtf8` has no Rust test.
-- `OscEqual__ANullListOrObjectEqualsNothing` has no Rust test: a list or an object is never null.
+  gives 65533 where C++ warns.
+- These C++ tests have no Rust test, as what they test cannot be here:
+  - A list, object or function is never null: `BcovApi__AProductOfNullListsSaysWhatWasMultiplied`,
+    `BcovApi__NullFunctionValuesAreNoFunctions`, `BcovApi__NullListsAndObjectsReadAsEmpty`,
+    `BcovCache__ANullListOrObjectIsKeyedAsAnEmptyOne`, `BcovFunctions__ANullListObjectOrFunctionIsNotOne`,
+    `BcovValues__ANullPointerIsNeverFollowed`, `OscEqual__ANullListOrObjectEqualsNothing`.
+  - Strings are valid UTF-8: `BcovFunctions__OrdOfACharacterCutShortIsUndef`,
+    `BuiltinArgDiagnostics__OrdRejectsInvalidUtf8`.
+  - An object is not shared between threads: `BcovValues__ThreadsThatIndexOneObjectAtOnceFindTheSameMembers`.
+  - Numbers do not follow the C locale: `BcovExport__AFileReadsTheSameWhateverTheLocale`.
+  - A debugger's frame has a declaration: `BcovRepl__AFrameWithNoDeclarationHasNoCallerToReturnTo`.
+  - No such resolver, no such pool: `BcovApi__TheChildrenResolverDrawsWhatWasForwarded`,
+    `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap`.
