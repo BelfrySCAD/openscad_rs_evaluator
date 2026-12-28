@@ -748,6 +748,30 @@ fn BcovNoScopes__AnExplicitScopeTableIsUsedAsGiven() {
 // -- the public operators and arguments --
 
 #[test]
+fn BcovApi__OperatorsTakeNumbersDirectly() {
+    use NodeKind as K;
+    let mut ev = Evaluator::default();
+    let (a, b) = (num(6.0), num(4.0));
+    for (kind, result) in
+        [(K::AdditionOp, 10.0), (K::SubtractionOp, 2.0), (K::MultiplicationOp, 24.0), (K::DivisionOp, 1.5)]
+    {
+        assert_eq!(as_num(ev.apply_binary(kind, &a, &b, None).unwrap()), result);
+    }
+    for (kind, x, y, result) in
+        [(K::GreaterThanOp, &a, &b, true), (K::LessThanOp, &a, &b, false), (K::GreaterThanOrEqualOp, &a, &a, true)]
+    {
+        assert_eq!(as_bool(ev.apply_binary(kind, x, y, None).unwrap()), result);
+    }
+    // No operator at all is a mistake of the host.
+    fn panics(f: impl FnOnce(&mut Evaluator) -> EvalResult<Value>) -> bool {
+        let run = std::panic::AssertUnwindSafe(|| f(&mut Evaluator::default()));
+        std::panic::catch_unwind(run).is_err()
+    }
+    assert!(panics(|ev| ev.apply_binary(K::NumberLiteral, &num(6.0), &num(4.0), None)));
+    assert!(panics(|ev| ev.apply_unary(K::NumberLiteral, &num(6.0), None)));
+}
+
+#[test]
 fn BcovApi__AFunctionFromAnotherRunIsALocatedError() {
     let first = eval_src("f = function(x) x;");
     let f = var_value(&first, "f");
