@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A Rust port of `openscad_cpp_evaluator` 1.75.2 (commit `3e46b97`) and `openscad_cpp_parser`
+A Rust port of `openscad_cpp_evaluator` 1.75.3 (commit `6083b4d`) and `openscad_cpp_parser`
 (commit `207b98e`). `README.md` has the layout and the commands.
 
 ## Rules
