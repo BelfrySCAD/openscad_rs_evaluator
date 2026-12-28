@@ -385,3 +385,31 @@ fn DynViews__ValueAndExplicitFlagShareOneTrail() {
     dyn_.set_explicit("$fs", false);
     assert_eq!(dyn_.explicit_names(), ["$fn"]);
 }
+
+/// A lookup jumps over levels; on random trees it finds what a walk through all of them finds.
+#[test]
+fn ScopeTrailStorage__LookupFindsTheNearestBindingOnTheChain() {
+    let mut storage = ScopeTrailStorage::new();
+    let mut parents = vec![0];
+    let mut bound = vec![false];
+    let mut seed: u32 = 1;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 16) as usize % n
+    };
+    for level in 1..=2000 {
+        // Mostly one long chain, with branches.
+        let parent = if next(10) == 0 { next(level) } else { level - 1 };
+        assert_eq!(storage.open_level(parent as i32), level as i32);
+        parents.push(parent);
+        bound.push(next(50) == 0);
+        if bound[level] {
+            let _ = storage.set("x", level, level as i32);
+        }
+        let mut at = level;
+        while at > 0 && !bound[at] {
+            at = parents[at];
+        }
+        assert_eq!(storage.lookup("x", level as i32).copied(), (at > 0).then_some(at), "{level}");
+    }
+}
