@@ -1348,6 +1348,44 @@ fn LevelSet__AFunctionReturningMinusInfinityIsFarBelowNotFarAbove() {
     assert_near!(sole_body(&e).volume(), analytic, 0.1 * analytic);
 }
 
+#[test]
+fn LevelSet__AnIsovalueNearTheLargestNumberStillCounts() {
+    // The distance to it overflowed, and the mesh had points that were no numbers. A corner sample of
+    // -INF, or one of INF, in a field of 0.
+    let volume = |corner: &str, isovalue: &str| {
+        let e = eval_src(&format!(
+            "levelset([for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) i+j+k==6 ? {corner} : 0]]], \
+             bounds=[[0,0,0],[1,1,1]], isovalue={isovalue});"
+        ));
+        assert_eq!(e.bodies.len(), 1);
+        sole_body(&e).volume()
+    };
+    assert_near!(volume("-1/0", "1.7e308"), 1.0, 1e-12);
+    // Outside at the corner only. Half way at least, so at most a tetrahedron of side 1/2 is cut off,
+    // and it is not nothing.
+    let most = volume("1/0", "1.5e308");
+    assert!(most < 1.0 - 1e-6 && most >= 1.0 - 1.0 / 48.0 - 1e-12, "{most}");
+}
+
+#[test]
+fn LevelSet__ASampleInsideByNextToNothingIsNoSolid() {
+    // The surface goes round the sample at no distance from it: a body of one point, or a sheet,
+    // without volume.
+    for within in ["i==0&&j==0&&k==0", "i==1&&j==1&&k==1", "k==1"] {
+        let e = eval_src(&format!(
+            "levelset([for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) {within} ? -1e-300 : 1]]], bounds=[[0,0,0],[1,1,1]]);"
+        ));
+        assert!(e.bodies.is_empty(), "{within}");
+    }
+}
+
+#[test]
+fn LevelSet__ABoxThatNearlyReachesTheLargestNumberWarns() {
+    let w = levelset_warnings("levelset([[[-1,-1],[-1,-1]],[[-1,-1],[-1,-1]]], bounds=[[0,0,0],[1.7e308,1,1]]);");
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("could not build a closed mesh"), "{}", w[0]);
+}
+
 // -- levelset, function form ----------------------------------------------
 //
 // Same builtin, field given as function(x,y,z) instead of a grid. Slower --

@@ -26,10 +26,9 @@ fn grid_too_big(dims: &[f64]) -> bool {
     let samples: f64 = dims.iter().product();
     samples.is_nan() || samples > MAX_SAMPLES
 }
-/// Infinity becomes a number so large that it is as good, but can be computed with.
+/// Infinity becomes the largest number, which is as good, but can be computed with.
 fn field_sample(v: &Value) -> Option<f64> {
-    const HUGE: f64 = f64::MAX / 4.0;
-    v.as_num().filter(|d| !d.is_nan()).map(|d| d.clamp(-HUGE, HUGE))
+    v.as_num().filter(|d| !d.is_nan()).map(|d| d.clamp(f64::MIN, f64::MAX))
 }
 fn numbers_or_inf(v: &Value) -> Option<Vec<f64>> {
     v.as_list()?.iter().map(|v| v.as_num().filter(|d| !d.is_nan())).collect()
@@ -120,11 +119,9 @@ impl Band {
             (true, false) => v - self.lo,
             (false, false) => 1.0,
         };
-        if self.invert {
-            -d
-        } else {
-            d
-        }
+        // So that the marchers can add four of them and stay finite.
+        const HUGE: f64 = f64::MAX / 8.0;
+        (if self.invert { -d } else { d }).clamp(-HUGE, HUGE)
     }
 }
 
