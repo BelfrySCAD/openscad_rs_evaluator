@@ -156,10 +156,10 @@ fn hex(s: &[u8]) -> (f64, usize, bool) {
 }
 
 /// All of `s` as a number that a normal double can hold: 1e999 and 1e-400 are none, as in OpenSCAD
-/// 2026.11-RC1.
+/// 2026.11-RC1. (Nor is a subnormal in hex, which OpenSCAD does read.)
 pub fn parse_number(s: &str) -> Option<f64> {
     let n = strtod(s.as_bytes());
-    (!s.is_empty() && n.used == s.len() && !n.out_of_range).then_some(n.value)
+    (!s.is_empty() && n.used == s.len() && !n.out_of_range && !n.value.is_subnormal()).then_some(n.value)
 }
 /// Is the value of this DXF group code a number? The others are not read.
 pub fn is_dxf_number(code: i64) -> bool {

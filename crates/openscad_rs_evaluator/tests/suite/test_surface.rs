@@ -172,6 +172,8 @@ fn BcovSurface__GridsAreReadAsOpenscadReadsThem() {
         ("1 2x\n3 4\n", 0.0, true),
         ("1 2\n3 1e999\n", 0.0, true),   // a number no double holds, too big
         ("1 2\n3 1e-400\n", 0.0, true),  // or too small
+        ("1 2\n3 1e-310\n", 0.0, true),  // or only as a subnormal,
+        ("1 2\n3 0x1p-1074\n", 0.0, true), // in hex too, which OpenSCAD does read
         ("1 2\n3 # 4\n", 0.0, true),     // a comment starts a line or nothing
         ("1 2\n3 4\n5 x", 0.0, false),   // silent in an unterminated last line
     ] {
