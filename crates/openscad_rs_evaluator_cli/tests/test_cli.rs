@@ -643,6 +643,34 @@ fn CliDebugRepl__NextLeavesAModuleOfAnotherFile() {
 }
 
 #[test]
+fn CliDebugRepl__NextPassesOverAFileThatIsNotReturnedTo() {
+    let lib = write_script(
+        "dbg_pass_lib.scad",
+        "module inner() {\n    union() children();\n}\nmodule outer() {\n    inner() children();\n    cube(1);\n}\n",
+    );
+    let out = scratch("dbg_pass_out.stl");
+    // Where `next` stops after line `from` of the main script.
+    let next = |script: &str, from: usize| {
+        let src = write_script("dbg_pass_main.scad", script);
+        let r = run_with(&[&src, "-o", &out, "--debug"], &[&format!("break {from}"), "run", "continue", "next", "quit"]);
+        r.out.rsplit("Breakpoint hit at ").next().unwrap().lines().next().unwrap().to_string()
+    };
+    // The library that ran the child just left.
+    let script = format!("use <{lib}>\nouter()\n    cube(7);\nsphere(4);\n");
+    assert_eq!(next(&script, 3), "dbg_pass_main.scad:4");
+    // An include ahead.
+    write_script("dbg_pass_lib.scad", "cube(1);\n");
+    let script = format!("cube(1);\ncube(2);\ninclude <{lib}>\nsphere(4);\n");
+    assert_eq!(next(&script, 2), "dbg_pass_main.scad:4");
+    // But a library that called another's module is returned to.
+    let lib2 = write_script("dbg_pass_lib2.scad", "module b() {\n    cube(1);\n}\n");
+    write_script("dbg_pass_lib.scad", &format!("use <{lib2}>\nmodule a() {{\n    b();\n    cube(2);\n}}\n"));
+    let src = write_script("dbg_pass_main.scad", &format!("use <{lib}>\na();\n"));
+    let r = run_with(&[&src, "-o", &out, "--debug"], &[&format!("break {lib2}:2"), "run", "continue", "next", "quit"]);
+    assert!(r.out.contains("Breakpoint hit at dbg_pass_lib.scad:4"), "{}", r.out);
+}
+
+#[test]
 fn CliDebugRepl__FinishInsideFunctionPrintsReturnedValueAndBacktraceShowsCallFrame() {
     let src = write_script("fn.scad", "function f(x) = x + 1;\ny = f(2);\necho(y);\ncube(1);\n");
     let out = scratch("fn_out.stl");

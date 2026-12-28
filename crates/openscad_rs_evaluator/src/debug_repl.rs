@@ -42,6 +42,8 @@ struct Stepping {
     line: i32,
     depth: usize,
     origin: String,
+    /// The file of the call that runs the code stepped over; `None` in a child block.
+    caller: Option<String>,
 }
 /// Where the run is paused.
 struct Pause<'a> {
@@ -414,9 +416,14 @@ impl DebugRepl {
         let (line, depth) = (stop.line, stop.depth);
         let origin = self.resolve_origin(stop.origin);
         let step_hit = self.stepping.as_ref().is_some_and(|s| match s.how {
-            // Another file at the same depth is a child that a library's children() runs, which is
-            // stepped over -- except at top level, where it is the end of an include.
-            Step::Over if origin != s.origin => depth < s.depth || depth == 0,
+            // Into another file only where the code stepped over returns to it: its caller's, or the
+            // main file. Any other was only passed through: an include ahead, or a library that ran
+            // the child just left.
+            Step::Over if origin != s.origin => {
+                let returned = depth < s.depth;
+                returned && s.caller.as_ref() == Some(&origin)
+                    || (returned || depth == 0) && origin == self.source_path
+            }
             Step::Over => depth <= s.depth && line != s.line,
             Step::Into => line != s.line || origin != s.origin,
             Step::Out => depth < s.depth,
@@ -466,7 +473,10 @@ impl DebugRepl {
     fn resume(&mut self, command: &str, how: Option<Step>, at: &Pause) -> DebugAction {
         self.repeatable = (command.into(), String::new());
         if let Some(how) = how {
-            self.stepping = Some(Stepping { how, line: at.line, depth: at.depth, origin: at.origin.into() });
+            // In a child block the innermost frame is the module that ran it.
+            let caller = at.calls.last().filter(|f| self.resolve_origin(&f.decl.position.origin) == at.origin);
+            let caller = caller.and_then(|f| f.call_position()).map(|p| self.resolve_origin(&p.origin));
+            self.stepping = Some(Stepping { how, line: at.line, depth: at.depth, origin: at.origin.into(), caller });
         }
         if how == Some(Step::ToChild) {
             let targets = at.children.unwrap_or_default().iter();
