@@ -197,6 +197,12 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
             e.method
         ));
     }
+    // DEFLATE makes nothing more than 1032 times smaller: refused before so much memory is taken.
+    let most = i32::MAX as u64;
+    let too_big = e.compressed > most || e.uncompressed > most || e.uncompressed > e.compressed * 1032 + 1024;
+    if e.method == DEFLATED && too_big {
+        return Err(format!("'{path}': entry '{name}' declares an impossible size"));
+    }
     let size = file.len() as u64;
     let header = e.local_header;
     if header > size || size - header < 30 || u32_at(file, header as usize) != LOCAL_HEADER {
@@ -210,11 +216,6 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
     let data = &file[start..start + e.compressed as usize];
     if e.method == STORED {
         return Ok(data.to_vec());
-    }
-    // DEFLATE makes nothing more than 1032 times smaller: refused before so much memory is taken.
-    let most = i32::MAX as u64;
-    if e.compressed > most || e.uncompressed > most || e.uncompressed > e.compressed * 1032 + 1024 {
-        return Err(format!("'{path}': entry '{name}' declares an impossible size"));
     }
     let mut out = vec![0; e.uncompressed as usize];
     match decompress_slice_iter_to_slice(&mut out, std::iter::once(data), false, false) {
