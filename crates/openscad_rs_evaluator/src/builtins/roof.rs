@@ -96,25 +96,10 @@ impl RoofMesh {
         }
     }
     pub fn build(self) -> Solid {
-        let mut used = vec![false; self.points.len()];
-        self.triangles.iter().flatten().for_each(|i| used[*i] = true);
-        let mut bounds = Box3::default();
-        self.points.iter().zip(&used).filter(|(_, used)| **used).for_each(|(p, _)| bounds.union_point(*p));
-        // An unused vertex far out would make the library's tolerance so large that the roof collapses.
-        let far = |p: &Vec3| p.x.abs().max(p.y.abs()).max(p.z.abs()) > 16.0 * bounds.scale();
-        let stray = self.points.iter().zip(&used).any(|(p, used)| !used && far(p));
-        let mut to = vec![0; self.points.len()];
-        let mut kept = vec![];
-        for (i, p) in self.points.iter().enumerate() {
-            to[i] = kept.len() as u64 / 3;
-            if used[i] || !stray {
-                kept.extend([p.x, p.y, p.z]);
-            }
-        }
         let mut mesh = MeshGL64 {
             num_prop: 3,
-            vert_properties: kept,
-            tri_verts: self.triangles.iter().flatten().map(|i| to[*i]).collect(),
+            vert_properties: self.points.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
+            tri_verts: self.triangles.iter().flatten().map(|i| *i as u64).collect(),
             ..Default::default()
         };
         let body = Solid::from_mesh64(&mesh);
@@ -183,6 +168,25 @@ struct OutlineEdge {
 struct Top {
     p: Vec2,
     z: f64,
+}
+struct Parabola {
+    focus: Vec2,
+    /// From the line to the focus, and how far that is.
+    n: Vec2,
+    h: f64,
+    /// Seen from the focus: the direction of its first end, and the turn to the other.
+    start: f64,
+    sweep: f64,
+}
+impl Parabola {
+    /// The point `i` of `of` equal steps along the sweep.
+    fn at(&self, i: i32, of: i32) -> Top {
+        let angle = self.start + self.sweep * f64::from(i) / f64::from(of);
+        let u = Vec2::new(angle.cos(), angle.sin());
+        // As far from the focus as from the line.
+        let z = self.h / (1.0 - dot2(u, self.n));
+        Top { p: self.focus + u * z, z }
+    }
 }
 struct VoronoiRoof {
     contours: Contours,
@@ -305,14 +309,21 @@ impl VoronoiRoof {
     fn roof_vertex(&mut self, v: usize) -> usize {
         self.mesh.vertex(self.tops[v].p, self.tops[v].z)
     }
-    /// The roof's vertices along an edge; none if it is without end.
+    /// The roof's vertices along an edge; none if it is without end. A piece of a curved one turns by at
+    /// most twice $fa, seen from the corner, and is at most $fs long.
     fn path(&mut self, e: usize) -> Vec<usize> {
         let key = e.min(self.half_edges[e].twin);
         if !self.paths.contains_key(&key) {
             let Some((v0, v1)) = self.ends(key) else { return vec![] };
             let mut path = vec![self.roof_vertex(v0)];
-            if self.half_edges[key].curved && self.tops[v0].p != self.tops[v1].p {
-                self.parabola(key, self.tops[v0].p, self.tops[v1].p, &mut path);
+            if let Some(arc) = self.parabola(key) {
+                let by_angle = arc.sweep.abs() * 180.0 / PI / (2.0 * self.fa);
+                let by_length = length_2(self.tops[v1].p - self.tops[v0].p) * self.mesh.to_world / self.fs;
+                let pieces = (larger(by_angle, by_length).ceil() as i32).max(1);
+                for i in 1..pieces {
+                    let Top { p, z } = arc.at(i, pieces);
+                    path.push(self.mesh.vertex(p, z));
+                }
             }
             path.push(self.roof_vertex(v1));
             self.paths.insert(key, path);
@@ -323,9 +334,13 @@ impl VoronoiRoof {
         }
         path
     }
-    /// The edge between a corner's cell and an edge's. A piece of it turns by at most twice $fa, seen
-    /// from the corner, and is at most $fs long.
-    fn parabola(&mut self, e: usize, from: Vec2, to: Vec2, path: &mut Vec<usize>) {
+    /// The curve of an edge between a corner's cell and an edge's; none if it is as good as straight.
+    fn parabola(&self, e: usize) -> Option<Parabola> {
+        let (v0, v1) = self.ends(e).filter(|_| self.half_edges[e].curved)?;
+        let (from, to) = (self.tops[v0].p, self.tops[v1].p);
+        if from == to {
+            return None;
+        }
         let mut corner = &self.cells[self.half_edges[e].cell];
         let mut side = &self.cells[self.half_edges[self.half_edges[e].twin].cell];
         if !corner.is_corner() {
@@ -340,29 +355,16 @@ impl VoronoiRoof {
             (n, h) = (-n, -h);
         }
         if h < Self::TOLERANCE {
-            return;
+            return None;
         }
         let (a, b) = (from - focus, to - focus);
-        let sweep = cross2(a, b).atan2(dot2(a, b));
-        let by_angle = sweep.abs() * 180.0 / PI / (2.0 * self.fa);
-        let by_length = length_2(b - a) * self.mesh.to_world / self.fs;
-        let pieces = (larger(by_angle, by_length).ceil() as i32).max(1);
-        let start = a.y.atan2(a.x);
-        for i in 1..pieces {
-            let angle = start + sweep * f64::from(i) / f64::from(pieces);
-            let u = Vec2::new(angle.cos(), angle.sin());
-            // As far from the focus as from the line.
-            let t = h / (1.0 - dot2(u, n));
-            path.push(self.mesh.vertex(focus + u * t, t));
-        }
+        Some(Parabola { focus, n, h, start: a.y.atan2(a.x), sweep: cross2(a, b).atan2(dot2(a, b)) })
     }
-    /// A point on an edge, away from its ends.
-    fn sample(&mut self, e: usize) -> Option<Vec2> {
-        match self.path(e)[..] {
-            [] => None,
-            [a, b] => Some((self.mesh.position(a) + self.mesh.position(b)) * 0.5),
-            ref path => Some(self.mesh.position(path[path.len() / 2])),
-        }
+    /// A point on an edge, away from its ends. It tells whether the edge is inside the outline, so it
+    /// does without `path`: outside, a curve can be 10^5 times as long as the outline, in as many pieces.
+    fn sample(&self, e: usize) -> Option<Vec2> {
+        let (v0, v1) = self.ends(e)?;
+        Some(self.parabola(e).map_or((self.tops[v0].p + self.tops[v1].p) * 0.5, |arc| arc.at(1, 2).p))
     }
     /// Whether `p`, nearer to this corner than to any edge, is inside the outline: the next edge
     /// clockwise round the corner says so.
@@ -394,8 +396,8 @@ impl VoronoiRoof {
     /// Over an edge of the outline: what is between it and the run of the cell's edges inside.
     fn edge_slope(&mut self, cell: usize, ring: &[usize]) {
         let OutlineEdge { a, b } = self.edges[self.cells[cell].source];
-        let mut is_inner = |e: &usize| self.sample(*e).is_some_and(|p| cross2(b - a, p - a) > 0.0);
-        let inner: Vec<bool> = ring.iter().map(&mut is_inner).collect();
+        let is_inner = |e: &usize| self.sample(*e).is_some_and(|p| cross2(b - a, p - a) > 0.0);
+        let inner: Vec<bool> = ring.iter().map(is_inner).collect();
         let n = ring.len();
         let starts = (0..n).filter(|i| inner[*i] && !inner[(i + n - 1) % n]);
         let mut facets: Vec<Vec<usize>> = vec![];

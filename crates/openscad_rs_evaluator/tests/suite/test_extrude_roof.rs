@@ -618,6 +618,16 @@ fn Roof__VoronoiRetriesWhereTheBuilderFails() {
                       1.3513906, 0.820101, 1e-5);
 }
 
+// A step far shorter than the edges beside it: outside the outline, the curve between its corner and
+// the edge across it is 10^5 times as long as the outline, and was cut into pieces all the same.
+#[test]
+fn Roof__VoronoiRoofOverATinyStepStaysBounded() {
+    expect_voronoi_roof("polygon([[0,0],[500,0],[500,.0012],[1000,.0012],[1000,1000],[0,1000]]);", 1.66666e8, 500.0, 1e-3);
+    // Two squares a hairline apart: 2 (1000 500^2/4 - 500^3/12).
+    let two = 2.0 * 500.0 * 500.0 / 4.0 * (1000.0 - 500.0 / 3.0);
+    expect_voronoi_roof("union() { square([500,1000]); translate([500.0012,.0012]) square([500,1000]); }", two, 250.0, 1e-3);
+}
+
 #[test]
 fn Roof__UnknownMethodWarnsAndFallsBackToVoronoi() {
     let e = eval_src("roof(method=\"bogus\") square(4, center=true);");
