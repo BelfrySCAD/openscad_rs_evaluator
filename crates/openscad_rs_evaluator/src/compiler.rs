@@ -365,12 +365,17 @@ impl<'a> Compiler<'a> {
                 }
             }
             NodeData::ModuleLiteral(_) => {
-                let up = |target: Option<NodeRef>, (name, slot)| UpvalueRef { target, slot, name, is_self: false };
-                let mut captures = vec![];
-                for level in &self.enclosing {
-                    captures.extend(level.locals.flatten().map(|l| up(level.decl.clone(), l)));
+                // Each name once, the innermost: one it shadows must not reach the literals around
+                // this one, which capture what it captures.
+                let mut captures: Vec<UpvalueRef> = vec![];
+                let own = Level { decl: self.self_decl.cloned(), locals };
+                for level in std::iter::once(&own).chain(self.enclosing.iter().rev()) {
+                    for (name, slot) in level.locals.flatten().collect::<Vec<_>>().into_iter().rev() {
+                        if !captures.iter().any(|c| c.name == name) {
+                            captures.push(UpvalueRef { target: level.decl.clone(), slot, name, is_self: false });
+                        }
+                    }
                 }
-                captures.extend(locals.flatten().map(|l| up(self.self_decl.cloned(), l)));
                 self.chunk.module_closures.push(ClosureSite { node: node.clone(), captures, capture_let: false });
                 self.emit_at(Op::MakeModuleClosure, self.chunk.module_closures.len() - 1, 0, node);
             }
@@ -469,7 +474,7 @@ impl<'a> Compiler<'a> {
             compile_function_like(self.table, self.coverage, scope, Some(node), enclosing, &f.parameters, &f.body);
         // What the literal captures, and what literals within it capture from outside of it.
         let mut captures = inner.upvalues.clone();
-        for c in inner.closures.iter().flat_map(|site| &site.captures) {
+        for c in inner.closures.iter().chain(&inner.module_closures).flat_map(|site| &site.captures) {
             let known = |x: &UpvalueRef| same_node(&x.target, c.target.as_ref()) && x.slot == c.slot;
             if !same_node(&c.target, Some(node)) && !captures.iter().any(known) {
                 captures.push(c.clone());
@@ -478,11 +483,12 @@ impl<'a> Compiler<'a> {
         let code = inner.default_code.iter().chain([&inner.body]).flatten();
         let free: Vec<_> = code.filter(|i| i.op == Op::LoadFree).map(|i| &inner.names[i.a as usize]).collect();
         let has_free = !free.is_empty();
-        let capture_let = has_free
-            && (inner.closures.iter().any(|s| s.capture_let)
-                || free.iter().any(|name| !self.is_top_level_variable(name, scope)));
+        // A module literal in it opens its own capture from this one's.
+        let capture_let = !inner.module_closures.is_empty()
+            || inner.closures.iter().any(|s| s.capture_let)
+            || free.iter().any(|name| !self.is_top_level_variable(name, scope));
         self.chunk.nested_literals.push((node.clone(), Rc::new(inner)));
-        if captures.is_empty() && !has_free {
+        if captures.is_empty() && !has_free && !capture_let {
             self.push_const(Value::Closure(Rc::new(Closure { node: Some(node.clone()), ..Default::default() })));
             return;
         }

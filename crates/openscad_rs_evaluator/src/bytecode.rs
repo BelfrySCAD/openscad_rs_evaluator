@@ -189,7 +189,7 @@ pub struct UpvalueRef {
 pub struct ClosureSite {
     pub node: NodeRef,
     pub captures: Vec<UpvalueRef>,
-    /// It also keeps the whole scope it was made in.
+    /// It also keeps the whole scope it was made in. A module literal always does.
     pub capture_let: bool,
 }
 pub struct EchoSite {

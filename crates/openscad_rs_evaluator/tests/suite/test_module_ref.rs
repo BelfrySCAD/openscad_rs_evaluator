@@ -42,6 +42,22 @@ fn ModuleLiteral__CapturesItsEnvironment() {
     assert_eq!(output_of("function scaled(k) = module(s) { cube(s*k); children(); };\nm = scaled(2);\nv = render() { m(1) translate([5, 0, 0]) cube(1); };\necho(v.volume);"), ["ECHO: 9"]);
 }
 
+// Inside two and three function literals: each hands on what the module reads.
+#[test]
+fn ModuleLiteral__CapturesTheVariablesOfOuterFunctionLiterals() {
+    let code = "f = function(a) function(b) module(s) { echo(a, b, s); };
+                m = f(2)(3); m(4);
+                g = function(a) function(b) function(c) let(d = 9) module(s) { echo(a, b, c, d, s); };
+                n = g(1)(2)(3); n(4);
+                h = function(a, b) function(a) module() { echo(a, b); };
+                k = h(1, 2)(3); k();";
+    assert_eq!(output_of(code), ["ECHO: 2, 3, 4", "ECHO: 1, 2, 3, 9, 4", "ECHO: 3, 2"]);
+    // And the module body around them, once that is over.
+    let code = "module M(p) { $r = function(a) module() { echo(p, a); }; children(); }
+                M(5) { m = $r(1); m(); }";
+    assert_eq!(output_of(code), ["ECHO: 5, 1"]);
+}
+
 #[test]
 fn ModuleLiteral__SeesItsChildren() {
     assert_eq!(output_of("m = module() { echo($children); children(1); };\nv = render() { m() { cube(1); cube(2); } };\necho(v.volume);"), ["ECHO: 2", "ECHO: 8"]);
