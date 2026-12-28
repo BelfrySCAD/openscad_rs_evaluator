@@ -342,7 +342,7 @@ fn Corners__ADxfWithLoopsAtBothEndsOfALine() {
         [0., 0., -2., 1.], [-2., 1., -2., -1.], [-2., -1., 0., 0.],
     ];
     let e = reads("a.dxf", dxf(&lines, ""), "import(\"FILE\");");
-    assert_near!(e.bodies[0].section.as_ref().unwrap().area(), 11, 1e-6);
+    assert_near!(e.bodies[0].section.as_ref().unwrap().area(), 4, 1e-6); // the two loops, as in RC1
 }
 #[test]
 fn Corners__ADxfWithPartsThatAreNotWhole() {

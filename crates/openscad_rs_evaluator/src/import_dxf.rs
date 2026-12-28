@@ -1,16 +1,17 @@
 //! import() of DXF files, as OpenSCAD 2026.02.01 does it.
 //!
 //! Every entity becomes straight segments, each point is moved to a grid of 1/1024, and the
-//! segments are chained end to end into paths. Every path is a polygon: an open one is closed by a
-//! straight edge. origin= and scale= come before the grid and the segment counts.
+//! segments are chained end to end into paths, by the rules of `join_segments`. Every path is a
+//! polygon: an open one is closed by a straight edge. A segment of no length counts as one: it
+//! decides what is a loose end. origin= and scale= come before the grid and the segment counts.
 
 use crate::geom::{SimplePolygon, Vec2};
 use crate::hash_order::hash_order;
 use crate::import_text::*;
 use crate::segments::Discretizer;
 use openscad_rs_parser::utf8_path;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{HashMap, VecDeque};
+use rustc_hash::FxHashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::PI;
 use std::path::is_separator;
 
@@ -145,11 +146,9 @@ impl Builder<'_> {
         if !a.iter().chain(&b).all(|c| c.is_finite()) {
             return Ok(());
         }
-        let (a, b) = (self.align(a), self.align(b));
-        if a != b {
-            self.count_one()?;
-            out.push((a, b));
-        }
+        self.count_one()?;
+        let segment = (self.align(a), self.align(b));
+        out.push(segment);
         Ok(())
     }
     fn curve(&mut self, c: &Curve, out: &mut Vec<Segment>) -> Load {
@@ -230,85 +229,128 @@ impl Builder<'_> {
     }
 }
 
-/// Points on the grid are equal when their bits are: none is -0 or NaN.
-fn key(p: Pt) -> [u64; 2] {
-    p.map(f64::to_bits)
+/// Does an open path turn left at its leftmost point (the first, if several are equally far left)?
+/// The point before it is then seen steeper than the point after it, straight up being steepest.
+/// The path is taken as closed, its last point standing for its first.
+fn turns_left(path: &[Pt]) -> bool {
+    let n = path.len();
+    let i = (1..n).fold(0, |i, k| if path[k][0] < path[i][0] { k } else { i });
+    let at = path[i];
+    let slope = |p: Pt| {
+        if p[0] != at[0] {
+            (p[1] - at[1]) / (p[0] - at[0])
+        } else if p[1] >= at[1] {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        }
+    };
+    slope(path[if i == 0 { n - 2 } else { i - 1 }]) > slope(path[if i == n - 1 { 1 } else { i + 1 }])
+}
+
+/// A point where segments end.
+#[derive(Default)]
+struct Point {
+    /// In file order; one of no length is there twice.
+    segments: Vec<usize>,
+    /// How many of them are left, and where to look for the first of those.
+    left: usize,
+    next: usize,
 }
 struct Joiner<'a> {
     segments: &'a [Segment],
+    /// The points at the two ends of each segment.
+    ends: Vec<[usize; 2]>,
+    points: Vec<Point>,
     used: Vec<bool>,
-    /// The segments that end at a point, in file order.
-    by_end: FxHashMap<[u64; 2], Vec<usize>>,
+    /// The segments that have, or had, a loose end.
+    loose: BTreeSet<usize>,
 }
 impl Joiner<'_> {
-    /// Uses the first segment left that goes on from `p`, and gives its far end. With `visited`,
-    /// the path may not come back to a point it goes through, except to `other`, its other end.
-    fn take(&mut self, p: Pt, other: Pt, visited: Option<&mut FxHashSet<[u64; 2]>>) -> Option<Pt> {
-        let segments = self.segments;
-        let far = |i: usize| if segments[i].0 == p { segments[i].1 } else { segments[i].0 };
-        let allowed = |i: &usize| {
-            let end = far(*i);
-            !self.used[*i] && (end == other || !visited.as_ref().is_some_and(|v| v.contains(&key(end))))
-        };
-        let next = self.by_end.get(&key(p))?.iter().copied().find(allowed)?;
-        self.used[next] = true;
-        if let Some(visited) = visited {
-            visited.insert(key(far(next)));
+    fn first_left(&mut self, point: usize) -> Option<usize> {
+        let p = &mut self.points[point];
+        while p.segments.get(p.next).is_some_and(|i| self.used[*i]) {
+            p.next += 1;
         }
-        Some(far(next))
+        p.segments.get(p.next).copied()
     }
-    fn walk(&mut self, first: usize, from: Pt, to: Pt, simple: bool) -> SimplePolygon {
-        self.used[first] = true;
-        let mut path = VecDeque::from([from, to]);
-        let mut visited = simple.then(|| FxHashSet::from_iter([key(from), key(to)]));
-        let (mut start, mut end) = (from, to);
-        let mut closed = false;
-        while let Some(next) = self.take(end, start, visited.as_mut()) {
-            if next == start {
-                closed = true;
-                break;
-            }
-            path.push_back(next);
-            end = next;
+    fn note_loose(&mut self, point: usize) {
+        if self.points[point].left == 1 {
+            let last = self.first_left(point);
+            self.loose.extend(last);
         }
-        while !closed {
-            match self.take(start, end, visited.as_mut()) {
-                Some(previous) if previous != end => {
-                    path.push_front(previous);
-                    start = previous;
-                }
-                _ => break,
-            }
+    }
+    /// The path from one end of a segment.
+    fn walk(&mut self, first: usize, end: usize) -> Vec<Pt> {
+        let at = |i: usize, end: usize| if end == 0 { self.segments[i].0 } else { self.segments[i].1 };
+        let mut path = vec![at(first, end)];
+        let mut step = Some((first, end));
+        while let Some((i, end)) = step {
+            path.push(at(i, 1 - end));
+            self.used[i] = true;
+            let ends = self.ends[i];
+            ends.iter().for_each(|p| self.points[*p].left -= 1);
+            ends.iter().for_each(|p| self.note_loose(*p));
+            let here = ends[1 - end];
+            step = self.first_left(here).map(|i| (i, usize::from(self.ends[i][0] != here)));
         }
-        path.into_iter().map(|[x, y]| Vec2::new(x, y)).collect()
+        path
     }
 }
-/// First the chains with a loose end, from that end; then the rest.
+/// Chains segments end to end. The rules were read off OpenSCAD 2026.11-RC1's output for small
+/// networks of LINEs:
+///
+/// - A path takes the first segment left in file order at its end point, until none is left there.
+///   It may pass its own start and other points again.
+/// - A point where only one segment left ends is a loose end. While there are any, the first
+///   segment in the file with one starts a path there; taking a path can leave new loose ends.
+/// - Then the first segment left starts a path at its first point. Such a path should end where it
+///   began; one that does not loses its last point when it turns left (above), its first when it
+///   does not -- and always its first when the file has a path from a loose end.
+///
+/// Not reproduced: in RC1 a line inside a BLOCK's definition whose raw coordinates meet an open
+/// chain's end keeps that end from being loose.
 fn join_segments(segments: &[Segment]) -> Vec<SimplePolygon> {
-    let mut by_end: FxHashMap<_, Vec<usize>> = FxHashMap::default();
-    for (i, (a, b)) in segments.iter().enumerate() {
-        by_end.entry(key(*a)).or_default().push(i);
-        by_end.entry(key(*b)).or_default().push(i);
+    let mut numbers = FxHashMap::default(); // of the points, by their bits: none is -0 or NaN
+    let mut points: Vec<Point> = vec![];
+    let mut ends = vec![];
+    for (i, &(a, b)) in segments.iter().enumerate() {
+        ends.push([a, b].map(|p| {
+            let number = *numbers.entry(p.map(f64::to_bits)).or_insert(points.len());
+            if number == points.len() {
+                points.push(Point::default());
+            }
+            points[number].segments.push(i);
+            points[number].left += 1;
+            number
+        }));
     }
-    let mut joiner = Joiner { segments, used: vec![false; segments.len()], by_end };
+    let used = vec![false; segments.len()];
+    let mut joiner = Joiner { segments, ends, points, used, loose: BTreeSet::new() };
+    (0..joiner.points.len()).for_each(|p| joiner.note_loose(p));
+
     let mut paths = vec![];
-    for (i, &(a, b)) in segments.iter().enumerate() {
-        let loose = |p| joiner.by_end[&key(p)].len() == 1;
-        if joiner.used[i] {
-            continue;
-        }
-        if loose(a) {
-            paths.push(joiner.walk(i, a, b, false));
-        } else if loose(b) {
-            paths.push(joiner.walk(i, b, a, false));
-        }
-    }
-    for (i, &(a, b)) in segments.iter().enumerate() {
+    let mut any_loose = false;
+    while let Some(i) = joiner.loose.pop_first() {
         if !joiner.used[i] {
-            paths.push(joiner.walk(i, a, b, true));
+            any_loose = true;
+            let end = usize::from(joiner.points[joiner.ends[i][0]].left != 1);
+            paths.push(joiner.walk(i, end));
         }
     }
-    paths
+    for i in 0..segments.len() {
+        if !joiner.used[i] {
+            let mut path = joiner.walk(i, 0);
+            if path.first() == path.last() || !any_loose && turns_left(&path) {
+                path.pop();
+            } else {
+                path.remove(0);
+            }
+            paths.push(path);
+        }
+    }
+    paths.retain(|p| p.len() > 2); // fewer points enclose nothing
+    paths.into_iter().map(|p| p.into_iter().map(|[x, y]| Vec2::new(x, y)).collect()).collect()
 }
 
 /// What the pairs of lines say: a group code, then its value.

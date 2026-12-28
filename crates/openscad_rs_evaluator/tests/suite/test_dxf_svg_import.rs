@@ -154,6 +154,48 @@ fn DxfImport__OverlapsAreFilledEvenOdd() {
     assert_near!(drawn(&dxf_file(&(square(0.0) + &square(5.0))), "").area(), 150.0, 1e-9);
 }
 
+// Where three or more segments meet, which of them join depends on the order
+// of the file, the direction of the first one and where the points lie. The
+// areas are OpenSCAD 2026.11-RC1's for the same files.
+#[test]
+fn DxfImport__SegmentsMeetingAtAPointJoinAsInOpenSCAD() {
+    // The points A, B, C, ...
+    let square: &[[f64; 2]] = &[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [3.0, 1.0]];
+    let quad: &[[f64; 2]] = &[[-30.0, -3.0], [28.0, 5.0], [3.0, 27.0], [-7.0, -25.0], [12.0, -20.0], [20.0, -12.0]];
+    let two_leftmost: &[[f64; 2]] = &[[-30.0, 20.0], [-30.0, -3.0], [3.0, 27.0], [18.0, -25.0]];
+    let turn: &[[f64; 2]] = &[[-13.0, 1.0], [1.0, -16.0], [-30.0, -12.0], [15.0, 0.0], [16.0, 3.0], [-8.0, -21.0]];
+    for (points, lines, area) in [
+        (square, "AB BC CD DA AE EC", 16.0),
+        (square, "AE EC AB BC CD DA", 4.0),
+        // A triangle and a detour, A-D-B: with or without the detour.
+        (quad, "AB AC BC AD BD", 1468.0),
+        (quad, "CA AB BC AD BD", 738.0),
+        // The same line twice.
+        (quad, "AB AB AC BC", 0.0),
+        (quad, "BA AB AC BC", 738.0),
+        // Two points equally far left.
+        (two_leftmost, "AC BA BD DA BC", 552.0),
+        (two_leftmost, "AB AC BC AD BD", 379.5),
+        // A loose line elsewhere changes how the rest is read.
+        (turn, "AB BC FB AF FC", 142.66),
+        (turn, "AB BC FB AF FC DE", 95.5),
+        // Taking one path leaves new loose ends.
+        (quad, "AB CD AC BE EF BF ED CF AF", 928.08),
+        // A LINE of no length still counts as two ends at its point.
+        (quad, "AB BC CA AD", 738.0),
+        (quad, "AB BC CA AD DD", 1468.0),
+    ] {
+        let at = |c: u8| points[usize::from(c - b'A')];
+        let one = |l: &str| {
+            let (a, b) = (at(l.as_bytes()[0]), at(l.as_bytes()[1]));
+            line(a[0], a[1], b[0], b[1])
+        };
+        let entities: String = lines.split(' ').map(one).collect();
+        let found = drawn(&dxf_file(&entities), "").area();
+        assert!((found - area).abs() < 0.2, "{lines}: {found}, not {area}");
+    }
+}
+
 #[test]
 fn DxfImport__PointsSnapToAGridOf1024ths() {
     // 10.1 lands on 10342/1024, and the gap to 10 stays open.
