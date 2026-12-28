@@ -701,6 +701,109 @@ fn BcovSliverStrip__ACornerInTwoCopiesBecomesOne() {
 }
 
 #[test]
+fn BcovMeshCheck__AFaceNamingAVertexThatDoesNotExistIsReported() {
+    // A whole tetrahedron and one face too many, naming the first vertex past the
+    // end or one far past it.
+    let tetra = mesh64(
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        &[0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2],
+    );
+    for missing in [4, 1_000_000, (1 << 32) + 1] {
+        for corner in 0..3 {
+            let mut mesh = tetra.clone();
+            mesh.tri_verts.extend((0..3).map(|i| if i == corner { missing } else { i }));
+            let d = check_mesh(&mesh);
+            assert_eq!(d.summary(), "1 face naming a missing vertex", "{missing} {corner}");
+            assert!(!d.manifold());
+            // Repair drops it; strip has no business with it and leaves it be.
+            let (out, repaired) = repair_mesh(&mesh, DEFAULT_WELD_TOLERANCE);
+            assert_eq!(out.tri_verts, tetra.tri_verts);
+            assert_eq!(repaired.summary(), "1 degenerate face dropped");
+            let (out, stripped) = strip_slivers(&mesh);
+            assert_eq!(out.tri_verts.len(), 15);
+            assert_eq!(stripped.passes, 0);
+        }
+    }
+}
+
+#[test]
+fn BcovMeshCheck__CopiesOfAVertexThatManifoldNamesAreOneVertex() {
+    // A cube with normals has three copies of each corner, one for each face there.
+    let cube = cuboid(0.0, 0.0, 0.0, 1.0, 1.0, 1.0).calculate_normals(0, 60.0);
+    let mut mesh = cube.get_mesh_gl64(-1);
+    assert_eq!(mesh.num_vert(), 24);
+    assert_eq!(check_mesh(&mesh).summary(), "");
+    assert_eq!(check_mesh(&cube.get_mesh_gl(-1)).summary(), "");
+    assert!(check_export_bodies(&[solid(cube)]).is_empty());
+    // A hole is still a hole, and a copy of nothing is a missing vertex.
+    let mut open = mesh.clone();
+    open.tri_verts.truncate(open.tri_verts.len() - 3);
+    assert_eq!(check_mesh(&open).summary(), "3 boundary edges");
+    let corner = mesh.merge_from_vert[0];
+    let faces = mesh.tri_verts.iter().filter(|v| **v == corner).count();
+    let missing = |faces: usize| match faces {
+        1 => "1 face naming a missing vertex".to_string(),
+        n => format!("{n} faces naming a missing vertex"),
+    };
+    for nowhere in [24, 1 << 40] {
+        let mut lost = mesh.clone();
+        lost.merge_to_vert[0] = nowhere;
+        let said = check_mesh(&lost).summary();
+        assert!(said.contains(&missing(faces)), "{said}");
+    }
+    // One that names no vertex is no copy, nor is one whose other half is missing.
+    mesh.merge_from_vert.push(24);
+    mesh.merge_to_vert.push(0);
+    mesh.merge_from_vert.push(mesh.merge_to_vert[0]);
+    assert_eq!(check_mesh(&mesh).summary(), "");
+    mesh.tri_verts[0] = 24;
+    let said = check_mesh(&mesh).summary();
+    assert!(said.contains(&missing(1)), "{said}");
+}
+
+#[test]
+fn BcovMeshCheck__AMeshWithNoRoomForAPositionHasNoVertices() {
+    // Fewer than three values a vertex cannot be read as positions two or one apart.
+    let mesh = MeshGL64 { num_prop: 1, ..mesh64(&[0.0, 0.0, 0.0, 1.0], &[0, 1, 3]) };
+    assert_eq!(check_mesh(&mesh).summary(), "1 face naming a missing vertex");
+}
+
+#[test]
+fn BcovMeshRepair__AHoleOfAnySizeIsClosed() {
+    // A cone without its base, whose rim has more than 100,000 edges.
+    let rim = 100_002;
+    let (mut points, mut faces) = (vec![], vec![]);
+    for i in 0..rim {
+        let a = 2.0 * std::f64::consts::PI * i as f64 / rim as f64;
+        points.extend([1000.0 * a.cos(), 1000.0 * a.sin(), 0.0]);
+        faces.extend([i, (i + 1) % rim, rim]);
+    }
+    points.extend([0.0, 0.0, 1000.0]);
+    let cone = mesh64(&points, &faces);
+    assert_eq!(check_mesh(&cone).summary(), "100002 boundary edges");
+    let (out, report) = repair_mesh(&cone, DEFAULT_WELD_TOLERANCE);
+    assert_eq!(check_mesh(&out).summary(), "");
+    assert_eq!(report.summary(), "1 hole filled (100000 triangles)");
+}
+
+#[test]
+fn BcovMeshRepair__AHoleWithNoRimOfItsOwnIsReportedOpen() {
+    // A whole tetrahedron with a fin on its edge from 1 to 2: that edge has three
+    // faces, so the fin's other two edges are open and lead back to nothing.
+    let points = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let faces = [0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2, 1, 2, 4];
+    let (out, report) = repair_mesh(&mesh64(&points, &faces), DEFAULT_WELD_TOLERANCE);
+    assert_eq!(out.tri_verts, faces);
+    assert_eq!(report.summary(), "1 hole left open");
+    assert!(!report.did_anything());
+    // Without the face 0 3 2 there is a hole to fill as well.
+    let faces = [&faces[..9], &faces[12..]].concat();
+    let (out, report) = repair_mesh(&mesh64(&points, &faces), DEFAULT_WELD_TOLERANCE);
+    assert_eq!(check_mesh(&out).summary(), "2 boundary edges, 1 non-manifold edge");
+    assert_eq!(report.summary(), "1 hole filled (1 triangles), 1 hole left open");
+}
+
+#[test]
 fn BcovMeshRepair__AMeshOfNothingButDegenerateFacesComesOutEmpty() {
     let mesh = mesh64(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[0, 1, 2]);
     let (out, report) = repair_mesh(&mesh, 1e-6);

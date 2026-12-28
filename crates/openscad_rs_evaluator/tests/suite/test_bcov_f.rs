@@ -550,6 +550,19 @@ fn BcovTopology__MeshRepairSaysWhenItCannotCloseAMesh() {
 }
 
 #[test]
+fn BcovTopology__MeshRepairSaysWhyAHoleIsLeftOpen() {
+    // The fin alone: nothing to repair, and its two open edges run into the
+    // edge with three faces.
+    let d = draw(
+        "mesh_repair() polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1],[1,-1,-1]],\
+         [[0,1,2],[0,3,1],[1,3,2],[2,3,0],[0,1,4]]);",
+    );
+    let want = "mesh_repair: 1 hole(s) left open -- its rim runs into an edge with three or more faces, \
+                or the faces cannot be wound one way";
+    assert!(d.said(want), "{:?}", d.log);
+}
+
+#[test]
 fn BcovLevelSet__FieldsAndEdgesOfTheWrongKind() {
     assert!(draw("levelset(module cube, [[0,0],[1,1]], edge=1);")
         .said("levelset(): the field function needs function(x,y) for 2D or function(x,y,z) for 3D"));
