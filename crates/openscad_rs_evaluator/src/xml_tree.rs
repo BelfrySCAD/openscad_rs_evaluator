@@ -117,6 +117,7 @@ impl<'a> Parser<'a> {
         }
         let number = name.strip_prefix('#')?;
         let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |hex| (hex, 16));
+        let digits = digits.trim_start_matches('0');
         if digits.is_empty() || digits.len() > 8 || !digits.chars().all(|c| c.is_digit(radix)) {
             return None;
         }

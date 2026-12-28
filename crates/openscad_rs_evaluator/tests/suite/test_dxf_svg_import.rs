@@ -386,6 +386,30 @@ fn SvgImport__WellFormedXmlThatIsNotSvgImportsNothing() {
     }
 }
 
+/// What an SVG file holding a rect of 5 by 2 comes to: "drawn", "nothing" (or a rect of another
+/// size) or "refused".
+fn svg_outcome(text: &str) -> &'static str {
+    let path = &temp_path("outcome.svg");
+    std::fs::write(path, text).unwrap();
+    let read = load_svg(path, &SvgOptions::default());
+    std::fs::remove_file(path).unwrap();
+    let Ok(read) = read else { return "refused" };
+    let points = || read.contours.iter().flatten();
+    let (width, height) = (points().map(|p| p.x).fold(0.0, f64::max), points().map(|p| -p.y).fold(0.0, f64::max));
+    if (width - 5.0).abs() < 1e-6 && (height - 2.0).abs() < 1e-6 { "drawn" } else { "nothing" }
+}
+
+#[test]
+fn SvgImport__ACharacterReferenceMayHaveLeadingZeros() {
+    let width = |w: &str| svg_outcome(&format!("<svg><rect width=\"{w}\" height=\"2\"/></svg>"));
+    assert_eq!(width("&#0000000053;"), "drawn");
+    assert_eq!(width("&#x000000000035;"), "drawn");
+    // Too large, also where 32 or 64 bits would wrap round to 53; and 0.
+    assert_eq!(width("&#4294967349;"), "refused");
+    assert_eq!(width("&#18446744073709551669;"), "refused");
+    assert_eq!(width("5&#00000000000;"), "refused");
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 #[test]
 fn SvgImport__UnreadableSvgGetsOpenScadsMessage() {
