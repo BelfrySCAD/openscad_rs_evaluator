@@ -112,6 +112,16 @@ fn UseStatement__MissingFileSilentlySkipped() {
     assert_eq!(e.bodies.len(), 1);
 }
 
+// Whatever its name: only a file that is not there is passed over in silence.
+#[test]
+fn UseStatement__AnErrorInAUsedFileNamedNotFoundIsReported() {
+    for name in ["part not found.scad", "No such file.scad"] {
+        let echoed = said(&[(name, "x = ;\n")], &format!("use <{name}>\ncube(2);\n"));
+        assert_eq!(echoed.len(), 1, "{name}");
+        assert!(echoed[0].starts_with("use error: Syntax error in "), "{}", echoed[0]);
+    }
+}
+
 // Only what is missing is left out, as in OpenSCAD -- a file its include
 // includes counts too. (The main file's own missing include stays an error.)
 #[test]

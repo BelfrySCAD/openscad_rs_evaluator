@@ -24,6 +24,10 @@ struct Level {
     binds_self: bool,
     /// On a module call's own level: the scope its body's declarations are declared in.
     body: Option<ScopeId>,
+    /// An ancestor further up, chosen by comparing the two jumps before it so that any ancestor is
+    /// O(log depth) steps away: a $-variable is looked for through every call still running.
+    jump: i32,
+    depth: i32,
 }
 
 pub struct ScopeTrailStorage<T> {
@@ -43,7 +47,7 @@ impl<T> Default for ScopeTrailStorage<T> {
             names: vec![],
             stacks: vec![],
             dirty: vec![vec![]],
-            levels: vec![Level { parent: 0, handles: 0, binds_self: false, body: None }],
+            levels: vec![Level { parent: 0, handles: 0, binds_self: false, body: None, jump: 0, depth: 0 }],
         }
     }
 }
@@ -55,7 +59,11 @@ impl<T: Clone> ScopeTrailStorage<T> {
 
     /// `parent`: the level reads continue at, 0 for none.
     pub fn open_level(&mut self, parent: i32) -> i32 {
-        self.levels.push(Level { parent, handles: 1, binds_self: false, body: None });
+        let p = &self.levels[parent as usize];
+        let j = &self.levels[p.jump as usize];
+        let even = p.depth - j.depth == j.depth - self.levels[j.jump as usize].depth;
+        let (jump, depth) = (if even { j.jump } else { parent }, p.depth + 1);
+        self.levels.push(Level { parent, handles: 1, binds_self: false, body: None, jump, depth });
         if self.dirty.len() < self.levels.len() {
             self.dirty.push(vec![]);
         }
@@ -108,7 +116,8 @@ impl<T: Clone> ScopeTrailStorage<T> {
     /// Marks a level gone. Dead levels at the end give their numbers back; a live one never
     /// changes its own, so a name's entries stay ascending.
     fn close_level(&mut self, level: i32) {
-        self.levels[level as usize].parent = -1;
+        let l = &mut self.levels[level as usize];
+        (l.parent, l.jump) = (-1, 0);
         while self.levels.last().is_some_and(|l| l.parent == -1) {
             self.levels.pop();
         }
@@ -119,7 +128,7 @@ impl<T: Clone> ScopeTrailStorage<T> {
     }
 
     /// The innermost value on `level`'s chain of parents. Both the name's entries and the chain
-    /// descend, so this is one merge walk.
+    /// descend, so this is one merge walk, which takes a jump where that does not pass the entry.
     fn lookup_by_id(&self, id: usize, level: i32) -> Option<&T> {
         let mut entries = self.stacks[id].iter().rev().peekable();
         let mut ancestor = level;
@@ -128,7 +137,10 @@ impl<T: Clone> ScopeTrailStorage<T> {
             match e.level.cmp(&ancestor) {
                 std::cmp::Ordering::Greater => drop(entries.next()),
                 std::cmp::Ordering::Equal => return Some(&entries.next()?.value),
-                std::cmp::Ordering::Less => ancestor = self.levels[ancestor as usize].parent,
+                std::cmp::Ordering::Less => {
+                    let l = &self.levels[ancestor as usize];
+                    ancestor = if l.jump >= e.level { l.jump } else { l.parent };
+                }
             }
         }
         None

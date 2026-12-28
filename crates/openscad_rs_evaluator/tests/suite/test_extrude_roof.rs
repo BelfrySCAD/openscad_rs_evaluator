@@ -631,7 +631,7 @@ fn Roof__VoronoiRoofIgnoresFarVoronoiVertices() {
 
 // Axis-aligned rectangles: a clean outline, but rounded to the grid four
 // sites are all but equidistant at one point, and Boost's builder leaves a
-// cell with no finite edges. A coarser grid rounds it differently.
+// cell with no finite edges. Turned a little, it is rounded differently.
 // OpenSCAD 2026.02.01 draws nothing here either; the integral of the
 // distance to the outline is 1.348 (the faceted cone sits a little above).
 #[test]
@@ -672,6 +672,113 @@ fn Roof__StraightRoofOfHolesTouchingTheOutline() {
     expect_roof("difference() { square(10); polygon([[10,1],[9,9],[9,0]]); polygon([[3,7],[4,0],[6,4]]); }", 69.398916, 2.636039, 1e-6);
     // Holes touching a side with a corner: the floor under them must not be filled in either.
     expect_roof("difference() { square(10); polygon([[7,5],[0,7],[9,8]]); translate([4,9]) square([2,1]); }", 78.824202, 3.0098076, 1e-6);
+}
+
+// Near-degenerate outlines. The volumes are the integral of the distance to
+// the outline (of the 45-degree planes for method="straight"), on a grid.
+
+// The left side turns by a hair at [0,100], so the inside of the cone over
+// that corner is a sliver 0.0022 wide. It was taken for the outside, where the
+// curves run 10^5 times as far, and the roof never ended, eating memory.
+#[test]
+fn Roof__VoronoiRoofOfANearlyStraightCornerStaysBounded() {
+    expect_voronoi_roof("polygon([[100-0.0004,100],[100,300],[40,300],[-0.0022,200],[0,100],[0,0]]);", 462724.3, 50.00088, 1e-5);
+}
+
+// Two triangles that meet along a hairline drew nothing, as cracks between
+// them were left when the outline had been welded once. As one triangle with
+// two sides of 400 its roof is 80000 r / 3 high up to r = 400 - 200 sqrt 2.
+// The other method raised it over half of the floor only.
+#[test]
+fn Roof__RoofOverPiecesAHairApart() {
+    let two = "difference() { polygon([[400,800-700*pow(2,-20)],[0,800],[0,400]]); polygon([[0,800-700*pow(2,-20)],[400,400],[800,0]]); }";
+    let r = 400.0 - 200.0 * 2f64.sqrt();
+    expect_voronoi_roof(two, 80000.0 * r / 3.0, r, 1e-3);
+    expect_roof(two, 80000.0 * r / 3.0, r, 1e-3);
+}
+
+// This gave up: "straight skeleton did not converge".
+#[test]
+fn Roof__StraightRoofIsTriedAgainTurnedALittle() {
+    expect_roof("polygon([[500,0],[500-1200*pow(2,-20),250+1200*pow(2,-20)],[-600*pow(2,-20),500-600*pow(2,-20)],[0,250],[500-1200*pow(2,-20),250],[750,750]]);", 2396434.0, 95.4914, 1e-4);
+}
+
+// Curves are cut into at most 2^12 pieces, whatever $fs asks for.
+#[test]
+fn Roof__VoronoiRoofOfAHugeOutlineStaysBounded() {
+    expect_voronoi_roof("scale(1e7) polygon([[0,0],[6,0],[6,2],[2,2],[2,6],[0,6]]);", 9.424e21, 1.1716e7, 1e-3 * 1e7);
+}
+
+// Corners and edges a few steps of 2^-20 from meeting, crossing or lining up.
+// The volumes are integrals over the outline: of the distance to it, and of
+// its area as it shrinks by mitred offsets. (The Voronoi roof is up to 0.1% too large here: a ridge
+// between two reflex corners is drawn straight.)
+#[test]
+fn Roof__NearlyDegenerateOutlines() {
+    for (outline, straight, voronoi) in [
+        (
+            "polygon([[500,500+1400*e],[750,250-1400*e],[250,750],[-700*e,750]]); polygon([[500,500],[750,250],[0,750]]);",
+            918903.0,
+            929009.0,
+        ),
+        (
+            "polygon([[1000+2*e,0],[0,1000+2*e],[500,1000],[0,500+2*e],[0,1000]]);",
+            6101942.0,
+            6101942.0,
+        ),
+        (
+            "polygon([[800,1200],[-e,0],[0,400]]); polygon([[1600,400],[0,1200],[1600,800],[0,800],[0,400+4*e]]);",
+            47972165.0,
+            48272986.0,
+        ),
+        (
+            "polygon([[5,5],[0,4],[0,5],[1,5-4*e]]); polygon([[1,5],[4,4],[2,5]]);",
+            0.38086,
+            0.383223,
+        ),
+        (
+            "difference() { polygon([[0,-e],[1,1],[e,1]]); polygon([[0,4*e],[2,0],[1,1],[-2*e,0]]); }",
+            0.0488155,
+            0.0488155,
+        ),
+        (
+            "polygon([[2,3],[1,1],[0,0],[3,3+3*e]]); polygon([[2,0],[2+4*e,3],[1,3+4*e],[3-3*e,0],[1+4*e,2]]);",
+            0.2528,
+            0.254298,
+        ),
+    ] {
+        for (method, expected) in [("straight", straight), ("voronoi", voronoi)] {
+            let e = eval_src(&format!("e=pow(2,-20); roof(method=\"{method}\") {{{outline}}}"));
+            assert_eq!(e.bodies.len(), 1, "{outline}");
+            let volume = e.bodies[0].solid().volume();
+            assert!((volume / expected - 1.0).abs() < 2e-3, "{method} {volume} {outline}");
+        }
+    }
+}
+
+// The events of this one never end, however it is turned. Should it be drawn some day, then right:
+// the volume is the integral of the outline's area as it shrinks.
+#[test]
+fn Roof__StraightRoofIsRightOrSaysThatItIsNot() {
+    let e = eval_src(
+        "roof(method=\"straight\") polygon([[1+3*pow(2,-20),3],[2,3],[2+4*pow(2,-20),2],[4,4],[3,2],[3,4],[1+4*pow(2,-20),4+3*pow(2,-20)]]);",
+    );
+    match e.bodies.first() {
+        None => assert!(e.last_message().contains("roof: no roof could be made over this outline")),
+        Some(b) => assert!((b.solid().volume() - 0.560248).abs() < 1e-3),
+    }
+}
+
+// Thinner than the grid, so there is nothing to build on.
+#[test]
+fn Roof__WarnsWhereItDrawsNothing() {
+    for method in ["voronoi", "straight"] {
+        let e = eval_src(&format!("roof(method=\"{method}\") {{ square([1000, 1e-7]); }}"));
+        assert!(e.bodies.is_empty());
+        assert_eq!(e.messages().len(), 1);
+        assert!(e.messages()[0].contains("roof: no roof could be made over this outline"));
+        assert!(eval_src(&format!("roof(method=\"{method}\") square(0);")).messages().is_empty());
+    }
 }
 
 #[test]

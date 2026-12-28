@@ -2,7 +2,7 @@
 
 use crate::scope_trail::{DynView, TrailView};
 use crate::value::Value;
-use openscad_rs_parser::{Node, NodeList, NodeRef, Scope, ScopeId, ScopeTable};
+use openscad_rs_parser::{Node, NodeList, Scope, ScopeId, ScopeTable};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,8 +20,6 @@ pub struct EvalContext {
     /// The $-variables, which reach from a caller into what it calls.
     pub dyn_: DynView,
     pub let_: TrailView<Value>,
-    /// Where each $-variable of this scope was assigned.
-    pub dyn_positions: TrailView<NodeRef>,
     pub color: Option<Color>,
     /// The children the running module was called with, and the context they belong to.
     pub children_nodes: Rc<NodeList>,
@@ -56,7 +54,6 @@ impl EvalContext {
             scopes: Rc::new(RefCell::new(scope.table.clone())),
             dyn_: DynView::make_root(),
             let_: TrailView::make_root(),
-            dyn_positions: TrailView::make_root(),
             color: None,
             children_nodes: Rc::default(),
             children_caller_ctx: None,
@@ -92,7 +89,6 @@ impl EvalContext {
             scopes: self.scopes.clone(),
             dyn_: self.dyn_.open_child(),
             let_,
-            dyn_positions: self.dyn_positions.open_child(true),
             color: o.color.or(self.color),
             children_nodes: o.children_nodes.unwrap_or_else(|| NO_CHILDREN.with(Rc::clone)),
             children_caller_ctx: o.children_caller_ctx,
@@ -124,7 +120,6 @@ impl EvalContext {
         EvalContext {
             dyn_: self.dyn_.open_child(),
             let_: self.let_.open_child(false),
-            dyn_positions: self.dyn_positions.open_child(false),
             ..self.clone()
         }
     }

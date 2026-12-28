@@ -22,6 +22,8 @@ pub enum Op {
     BindReference,
     LoadLocal,
     StoreLocal,
+    /// StoreLocal that binds name b in the context too: see `LateLetSite`.
+    StoreLetLocal,
     LoadDyn,
     StoreDyn,
     /// a = name. Pops, warns, binds nothing.
@@ -40,7 +42,8 @@ pub enum Op {
     Jump,
     JumpIfFalse,
     JumpIfTrue,
-    /// Slots a..a+b become undef.
+    /// Slots a..a+b become undef. c = 1 + a late let site, or 0: opens a level of names in the
+    /// context too, which a CloseExprScope after the body closes.
     OpenLocalScope,
     /// a = how many values
     BuildList,
@@ -242,8 +245,18 @@ pub struct StopSite {
     pub next: i32,
 }
 
+/// A let() list with a literal that names a variable the list assigns only later, or the one being
+/// assigned: `let(a = [function(n) n == 0 ? 0 : a[0](n - 1)]) ...`. There is nothing to capture when
+/// the literal is made, so the list binds those names in the context as well, and the literal
+/// captures that. Until then such a name means what it does outside the list.
+#[derive(Default)]
+pub struct LateLetSite {
+    /// The slots of this frame that such names mean there.
+    pub outer: Vec<(SharedString, usize)>,
+}
 #[derive(Default)]
 pub struct CompiledChunk {
+    pub late_lets: Vec<LateLetSite>,
     pub is_module: bool,
     pub self_decl: Option<NodeRef>,
     pub params: Vec<Param>,

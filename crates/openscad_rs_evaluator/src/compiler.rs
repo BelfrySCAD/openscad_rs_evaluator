@@ -12,6 +12,7 @@ use crate::reassign::merge_reassignments;
 use crate::user_calls::{declared_in_module, is_declaration, is_separating_children_call};
 use crate::value::{unescape_string_literal, Closure, Value};
 use openscad_rs_parser::*;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -107,16 +108,12 @@ fn same_node(a: &Option<NodeRef>, b: Option<&NodeRef>) -> bool {
     a.as_ref().map(Arc::as_ptr) == b.map(Arc::as_ptr)
 }
 
-/// The function literals that `expr` is sure to be one of. `None` if it can be anything else.
-fn letrec_literals(expr: &NodeRef) -> Option<Vec<NodeRef>> {
+/// The literal that `expr` is. Not the literals of a ternary: its condition runs before any of
+/// them is made.
+fn function_literal(expr: &NodeRef) -> Option<&NodeRef> {
     match &expr.data {
-        NodeData::CommentedExpr(c) => letrec_literals(&c.expr),
-        NodeData::FunctionLiteral(_) => Some(vec![expr.clone()]),
-        NodeData::TernaryOp(t) => {
-            let mut all = letrec_literals(&t.true_expr)?;
-            all.extend(letrec_literals(&t.false_expr)?);
-            Some(all)
-        }
+        NodeData::CommentedExpr(c) => function_literal(&c.expr),
+        NodeData::FunctionLiteral(_) => Some(expr),
         _ => None,
     }
 }
@@ -161,24 +158,62 @@ fn plan_arguments(names: &[Option<SharedString>], params: &[Typed<ParameterDecla
 
 /// The names in scope that have slots, innermost last.
 #[derive(Default)]
-struct Locals(Vec<Vec<(SharedString, usize)>>);
+struct Locals(Vec<Frame>);
+#[derive(Default)]
+struct Frame {
+    slots: Vec<(SharedString, usize)>,
+    /// The names a let() list is going to declare here, and whether a literal has used one before.
+    /// The list's own expressions do not see one before it is declared; a literal in them means
+    /// that variable by it (`LateLetSite`).
+    late: Vec<(SharedString, Cell<bool>)>,
+}
 impl Locals {
     fn push(&mut self) {
-        self.0.push(vec![]);
+        self.0.push(Frame::default());
     }
     fn pop(&mut self) {
         self.0.pop();
     }
     fn declare(&mut self, name: &SharedString, slot: usize) {
         let frame = self.0.last_mut().expect("a frame to declare in");
-        frame.retain(|(n, _)| n != name);
-        frame.push((name.clone(), slot));
+        frame.slots.retain(|(n, _)| n != name);
+        frame.slots.push((name.clone(), slot));
     }
     fn resolve(&self, name: &SharedString) -> Option<usize> {
-        self.0.iter().rev().flatten().find(|(n, _)| n == name).map(|(_, slot)| *slot)
+        self.resolve_outside(0, name)
+    }
+    /// `resolve` without the innermost `skip` frames.
+    fn resolve_outside(&self, skip: usize, name: &SharedString) -> Option<usize> {
+        self.0.iter().rev().skip(skip).find_map(|f| f.slot(name))
+    }
+    fn expect(&mut self, list: &[Typed<Assignment>]) {
+        let frame = self.0.last_mut().expect("a frame to declare in");
+        frame.late = list.iter().map(|a| (a.name.name.clone(), Cell::new(false))).collect();
+    }
+    /// What a literal made here means by `name`: a slot; `Some(None)` for a late one, which is noted.
+    fn resolve_for_literal(&self, name: &SharedString) -> Option<Option<usize>> {
+        self.0.iter().rev().find_map(|f| {
+            let late = || f.late.iter().find(|(n, _)| n == name).map(|(_, used)| used.set(true));
+            f.slot(name).map(Some).or_else(|| late().map(|_| None))
+        })
+    }
+    /// The names of the innermost list that a literal has used late, with their slots.
+    fn late_names(&self) -> Vec<(SharedString, usize)> {
+        let frame = self.0.last().expect("the frame of the list");
+        let used = frame.late.iter().filter(|(_, used)| used.get());
+        used.filter_map(|(n, _)| Some((n.clone(), frame.slot(n)?))).collect()
+    }
+    /// Every name a literal made here can see, some more than once.
+    fn names(&self) -> impl Iterator<Item = &SharedString> {
+        self.0.iter().flat_map(|f| f.slots.iter().map(|(n, _)| n).chain(f.late.iter().map(|(n, _)| n)))
     }
     fn flatten(&self) -> impl Iterator<Item = (SharedString, usize)> + '_ {
-        self.0.iter().flatten().cloned()
+        self.0.iter().flat_map(|f| &f.slots).cloned()
+    }
+}
+impl Frame {
+    fn slot(&self, name: &SharedString) -> Option<usize> {
+        self.slots.iter().find(|(n, _)| n == name).map(|(_, slot)| *slot)
     }
 }
 /// A function around the one being compiled.
@@ -297,7 +332,9 @@ impl<'a> Compiler<'a> {
             if names[i].is_empty() || self.chunk.slot_ranges[i].0 >= 0 {
                 continue;
             }
-            let stores = |ins: &Instruction| matches!(ins.op, Op::StoreLocal | Op::IterNext) && ins.a == i as i32;
+            let stores = |ins: &Instruction| {
+                matches!(ins.op, Op::StoreLocal | Op::StoreLetLocal | Op::IterNext) && ins.a == i as i32
+            };
             let start = self.out[start_pc..].iter().position(stores).map_or(start_pc, |p| start_pc + p + 1);
             self.chunk.slot_ranges[i] = (start as i32, self.out.len() as i32);
         }
@@ -320,10 +357,56 @@ impl<'a> Compiler<'a> {
         }
     }
     fn resolve_enclosing(&self, name: &SharedString) -> Option<UpvalueRef> {
-        self.enclosing.iter().rev().find_map(|level| {
-            let slot = level.locals.resolve(name)?;
-            Some(UpvalueRef { target: level.decl.clone(), slot, name: name.clone(), is_self: false })
-        })
+        let (level, slot) = self.enclosing.iter().rev().find_map(|l| Some((l, l.locals.resolve_for_literal(name)?)))?;
+        Some(UpvalueRef { target: level.decl.clone(), slot: slot?, name: name.clone(), is_self: false })
+    }
+    /// What a literal, or a render() whose statements are compiled apart, could read of these calls,
+    /// innermost first. Each name once: one it shadows must not reach the literals around this one,
+    /// which capture what it captures.
+    fn capture_visible<'l>(levels: impl Iterator<Item = &'l Level<'l>>) -> Vec<UpvalueRef> {
+        let mut seen: Vec<SharedString> = vec![];
+        let mut captures = vec![];
+        for level in levels {
+            for name in level.locals.names() {
+                if seen.contains(name) {
+                    continue;
+                }
+                seen.push(name.clone());
+                if let Some(Some(slot)) = level.locals.resolve_for_literal(name) {
+                    captures.push(UpvalueRef { target: level.decl.clone(), slot, name: name.clone(), is_self: false });
+                }
+            }
+        }
+        captures
+    }
+    /// After the expressions of a let() list, which the `OpenLocalScope` at `open` began: the names
+    /// a literal among them used late are bound in the context too. Whether there are any; a
+    /// `CloseExprScope` must then follow the body.
+    fn bind_late_names(&mut self, locals: &Locals, open: usize) -> bool {
+        let late = locals.late_names();
+        if late.is_empty() {
+            return false;
+        }
+        let mut site = LateLetSite::default();
+        for (name, slot) in late {
+            let n = self.name(&name);
+            let is_store = |ins: &&mut Instruction| ins.op == Op::StoreLocal && ins.a == slot as i32;
+            let store = self.out[open..].iter_mut().find(is_store).expect("the list stores it");
+            (store.op, store.b) = (Op::StoreLetLocal, n as i32);
+            if let Some(slot) = locals.resolve_outside(1, &name) {
+                site.outer.push((name, slot));
+            } else {
+                self.chunk.upvalues.extend(self.resolve_enclosing(&name));
+            }
+        }
+        self.chunk.late_lets.push(site);
+        self.out[open].c = self.chunk.late_lets.len() as i32;
+        true
+    }
+    fn close_late_names(&mut self, late: bool) {
+        if late {
+            self.emit(Op::CloseExprScope, 0, 0);
+        }
     }
     fn expr(&mut self, node: &NodeRef, locals: &mut Locals, tail: bool) {
         let at = self.out.len();
@@ -382,17 +465,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             NodeData::ModuleLiteral(_) => {
-                // Each name once, the innermost: one it shadows must not reach the literals around
-                // this one, which capture what it captures.
-                let mut captures: Vec<UpvalueRef> = vec![];
                 let own = Level { decl: self.self_decl.cloned(), locals };
-                for level in std::iter::once(&own).chain(self.enclosing.iter().rev()) {
-                    for (name, slot) in level.locals.flatten().collect::<Vec<_>>().into_iter().rev() {
-                        if !captures.iter().any(|c| c.name == name) {
-                            captures.push(UpvalueRef { target: level.decl.clone(), slot, name, is_self: false });
-                        }
-                    }
-                }
+                let captures = Self::capture_visible(std::iter::once(&own).chain(self.enclosing.iter().rev()));
                 self.chunk.module_closures.push(ClosureSite { node: node.clone(), captures, capture_let: false });
                 self.emit_at(Op::MakeModuleClosure, self.chunk.module_closures.len() - 1, 0, node);
             }
@@ -479,6 +553,8 @@ impl<'a> Compiler<'a> {
             },
             _ => {
                 let children = &node.as_::<RenderExpression>().children;
+                // In a literal they may also read what is around that.
+                self.chunk.upvalues.extend(Self::capture_visible(self.enclosing.iter().rev()));
                 self.wrap(WrapKind::Measure, "render", node, children, false, locals.flatten().collect());
             }
         }
@@ -607,43 +683,45 @@ impl<'a> Compiler<'a> {
 
     fn let_expr(&mut self, node: &NodeRef, l: &LetOp, locals: &mut Locals, tail: bool) {
         locals.push();
+        locals.expect(&l.assignments);
         let open = self.emit(Op::OpenLocalScope, 0, 0);
         let first_slot = self.chunk.num_slots;
-        // Functions of one let can call each other, so their names are there before the first.
-        let mut early: Vec<Option<(usize, Vec<NodeRef>)>> = vec![];
+        // Functions one after another in a let can call each other, so their names are there before
+        // the first of them.
+        let mut early: Vec<Option<(usize, NodeRef)>> = vec![];
         let mut pending: Vec<usize> = vec![];
-        for (i, a) in l.assignments.iter().enumerate() {
-            let name = &a.name.name;
-            let plain = !name.is_empty() && !name.starts_with('$') && !repeats_earlier_name(&l.assignments, i);
-            early.push(letrec_literals(&a.expr).filter(|_| plain).map(|literals| {
-                let slot = self.declare_local(locals, name);
-                pending.push(slot);
-                (slot, literals)
-            }));
-        }
         // (slot awaited, slot of the closure that needs it, name)
         let mut waiting: Vec<(usize, usize, SharedString)> = vec![];
         for (i, a) in l.assignments.iter().enumerate() {
             let name = &a.name.name;
+            while early.len() <= i || (early.len() < l.assignments.len() && early[early.len() - 1].is_some()) {
+                let (i, a) = (early.len(), &l.assignments[early.len()]);
+                let name = &a.name.name;
+                let plain = !name.is_empty() && !name.starts_with('$') && !repeats_earlier_name(&l.assignments, i);
+                early.push(function_literal(&a.expr).filter(|_| plain).map(|literal| {
+                    let slot = self.declare_local(locals, name);
+                    pending.push(slot);
+                    (slot, literal.clone())
+                }));
+            }
             let at = self.out.len();
             self.expr(&a.expr, locals, false);
             self.mark_stop(at, a.node());
-            if let Some((own, literals)) = &early[i] {
-                for literal in literals {
-                    let Some(site) = self.chunk.closures.iter_mut().find(|s| Arc::ptr_eq(&s.node, literal)) else {
-                        continue;
-                    };
-                    site.captures.retain_mut(|c| {
-                        if !same_node(&c.target, self.self_decl) || !pending.contains(&c.slot) {
-                            return true;
-                        }
-                        c.is_self = c.slot == *own;
-                        if !c.is_self {
-                            waiting.push((c.slot, *own, c.name.clone()));
-                        }
-                        c.is_self
-                    });
-                }
+            let closures = &mut self.chunk.closures;
+            let made = early[i].as_ref().and_then(|(own, literal)| {
+                Some((own, closures.iter_mut().find(|s| Arc::ptr_eq(&s.node, literal))?))
+            });
+            if let Some((own, site)) = made {
+                site.captures.retain_mut(|c| {
+                    if !same_node(&c.target, self.self_decl) || !pending.contains(&c.slot) {
+                        return true;
+                    }
+                    c.is_self = c.slot == *own;
+                    if !c.is_self {
+                        waiting.push((c.slot, *own, c.name.clone()));
+                    }
+                    c.is_self
+                });
             }
             if repeats_earlier_name(&l.assignments, i) {
                 let n = self.name(name);
@@ -665,7 +743,9 @@ impl<'a> Compiler<'a> {
             }
         }
         self.close_let(open, first_slot);
+        let late = self.bind_late_names(locals, open);
         self.expr(&l.body, locals, tail);
+        self.close_late_names(late);
         self.close_slot_ranges(first_slot, open);
         locals.pop();
     }
@@ -687,6 +767,7 @@ impl<'a> Compiler<'a> {
             }
             NodeData::ListCompLet(l) => {
                 locals.push();
+                locals.expect(&l.assignments);
                 let open = self.emit(Op::OpenLocalScope, 0, 0);
                 let first_slot = self.chunk.num_slots;
                 for (i, a) in l.assignments.iter().enumerate() {
@@ -706,7 +787,9 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 self.close_let(open, first_slot);
+                let late = self.bind_late_names(locals, open);
                 self.list_element(&l.body, locals);
+                self.close_late_names(late);
                 self.close_slot_ranges(first_slot, open);
                 locals.pop();
             }
@@ -762,7 +845,9 @@ impl<'a> Compiler<'a> {
     }
     fn list_c_for(&mut self, node: &NodeRef, f: &ListCompCFor, locals: &mut Locals) {
         locals.push();
-        let (first_slot, start) = (self.chunk.num_slots, self.out.len());
+        locals.expect(&f.inits);
+        let first_slot = self.chunk.num_slots;
+        let start = self.emit(Op::OpenLocalScope, 0, 0); // For bind_late_names.
         for a in &f.inits {
             let at = self.out.len();
             self.expr(&a.expr, locals, false);
@@ -770,6 +855,7 @@ impl<'a> Compiler<'a> {
             let slot = self.declare_local(locals, &a.name.name);
             self.emit_at(Op::StoreLocal, slot, 0, a.node());
         }
+        let late = self.bind_late_names(locals, start);
         for a in &f.incrs {
             if locals.resolve(&a.name.name).is_none() {
                 self.declare_local(locals, &a.name.name);
@@ -795,6 +881,7 @@ impl<'a> Compiler<'a> {
         }
         self.emit(Op::Jump, top, 0);
         self.land(to_end);
+        self.close_late_names(late);
         self.close_slot_ranges(first_slot, start);
         locals.pop();
     }

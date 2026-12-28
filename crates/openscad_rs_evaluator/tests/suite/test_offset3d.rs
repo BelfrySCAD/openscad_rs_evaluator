@@ -132,6 +132,107 @@ fn Offset3D__SplitEdgesGiveTheSameOffset() {
     }
 }
 
+/// A cube(2) of 3x3x3 points, each side four squares, with every coordinate moved by up to 2e: what a
+/// part made with rotate() or trigonometry is like.
+fn uneven(e: &str) -> String {
+    format!("e={e}; {}", "D=[[1,0,0],[0,1,0],[0,0,1]];
+        function j(q)=let(k=q.x+8*q.y+32*q.z+103)[k%5-2,floor(k/5)%5-2,floor(k/25)%5-2]*e;
+        Q=[for(x=[0:1],y=[0:1],z=[0:1],a=[0:2]) let(c=[x,y,z],s=c[a],u=D[(a+1)%3],v=D[(a+2)%3],o=c+s*D[a])
+           s==1?[o,o+v,o+u+v,o+u]:[o,o+u,o+u+v,o+v]];
+        module part() polyhedron([for(x=[0:2],y=[0:2],z=[0:2])[x,y,z]+j([x,y,z])],
+                                 [for(q=Q)[for(p=q)p.x*9+p.y*3+p.z]]);")
+}
+
+#[test]
+fn Offset3D__SidesFlatToRoundingKeepTheirSlabs() {
+    // Points along a side sort by their rounding, and one that came before a corner took the corner out
+    // of the slab: 32.94 at 1e-13.
+    for e in ["1e-15", "1e-13", "1e-11"] {
+        let grown = vol(&format!("{} offset(delta=0.75, chamfer=true) part();", uneven(e)));
+        assert_near!(grown, 8.0 + 18.0 + 12.0 * 0.75 * 0.75 + 8.0 * 0.75f64.powi(3) / 6.0, 1e-6);
+        assert_near!(vol(&format!("{} offset(delta=-0.5, chamfer=true) part();", uneven(e))), 1.0, 1e-6);
+    }
+}
+
+#[test]
+fn Offset3D__SidesFlatToAHairKeepTheirCorners() {
+    // A neighbour 1e-9 in front of a side made the corner a saddle, which has no miter: the corner came
+    // out cut off, 0.04 short.
+    for e in ["3e-10", "3e-9", "3e-8"] {
+        assert_near!(vol(&format!("{} offset(delta=0.5) part();", uneven(e))), 27.0, 1e-5);
+    }
+}
+
+#[test]
+fn Offset3D__AHairlineStepIsNotAFaceOfItsOwn() {
+    // Steps of 1e-13 to 1e-8 along an edge: too narrow to have a normal, and the miter on what rounding
+    // made of it reached 1e10.
+    let nicked = vol("offset(delta=0.5) difference() { cube([2,3,4]);
+        translate([2e-11,0,1.5]) rotate(15) translate([-9,-20,0]) cube([9,40,5.5]);
+        translate([2,0,0]) mirror([1,0,0]) translate([1e-08,0,3.5]) rotate(70)
+            translate([-9,-20,0]) cube([9,40,3.5]); }");
+    assert_near!(nicked, 3 * 4 * 5, 1e-4);
+    for h in ["1e-13", "2e-12", "3e-11", "4e-10"] {
+        let stepped = vol(&format!(
+            "h={h}; offset(delta=0.5) union() {{ cube([2,3,4]); translate([1.5,h,-h]) cube([1.5,3,4]); \
+             translate([2.5,-2*h,3*h]) cube([1.5,3,4]); }}"
+        ));
+        assert_near!(stepped, 5 * 4 * 5, 1e-4);
+    }
+}
+
+#[test]
+fn Offset3D__AHairlineStepIsLeftWhereTakingItOutCostsAFeature() {
+    // Beside the step a slot, or a sheet, no wider than what has to go with it.
+    let step = "cube([2,3,4]); translate([2,1e-10,-1e-10]) cube([1,3,4]);";
+    let slot = format!(
+        "offset(delta=0.5) difference() {{ union() {{ {step} }} translate([0.5,0.5,-1]) cube([2e-8,1,9]); }}"
+    );
+    assert_near!(vol(&slot), 4 * 4 * 5, 1e-4);
+    let sheet = format!("offset(delta=0.5) union() {{ {step} translate([4,0.5,0]) cube([5e-9,1,1]); }}");
+    assert_near!(vol(&sheet), 4 * 4 * 5 + 2 * 2, 1e-4);
+}
+
+#[test]
+fn Offset3D__ConesAHairApartShrinkAsOne() {
+    // Some of the steps between them have an outline without width, and some of the corners planes
+    // without a common point.
+    let (sin, cos) = (PI / 9.0).sin_cos();
+    let a = 2.0 * cos; // the apothem
+    let inside = 3.0 * a / (a + (a * a + 9.0).sqrt()); // the inscribed ball
+    for at in [
+        "[[0,0,0], [1e-14,3e-13,-1e-14], [7e-11,2e-14,-6e-14]]",
+        "[[0,0,0], [-2e-12,3e-11,-1e-11], [-3e-13,6e-13,3e-12]]",
+    ] {
+        let shrunk = vol(&format!(
+            "offset(delta=-0.1) union() for (p = {at}) translate(p) cylinder(r1=2, r2=0, h=3, $fn=9);"
+        ));
+        assert_near!(shrunk, 18.0 * a * sin * (1.0 - 0.1 / inside).powi(3), 1e-4);
+    }
+}
+
+#[test]
+fn Offset3D__CavitiesInOneWallAreKept() {
+    let part = "rotate([30,40,20]) difference() { cube(10); \
+                for (p = [[1,1,1],[3,1,1],[1,3,1],[1,1,3]]) translate(p) cube(1); }";
+    expect_vol(&format!("offset(delta=0.1) {part}"), 10.2f64.powi(3) - 4.0 * 0.8f64.powi(3));
+}
+
+#[test]
+fn Offset3D__APartOfAnySizeIsOffsetTheSame() {
+    // Below 1e-7 the distance was taken for nothing, whatever it is of the part, and from 1e77 the
+    // squares of lengths overflow.
+    for (s, size) in [("1e-3", 1e-3f64), ("1e-8", 1e-8), ("1e-30", 1e-30), ("1e90", 1e90)] {
+        for at in ["[0,0,0]", "[5,0,3]"] {
+            let grown = |d: &str| vol(&format!("s={s}; offset(delta={d}) translate(s*{at}) cube(4*s);"));
+            assert_near!(grown("s") / size.powi(3), 216, 1e-3);
+            assert_near!(grown("-s") / size.powi(3), 8, 1e-3);
+        }
+    }
+    // Still nothing: a billionth of the part.
+    assert_eq!(vol("offset(delta=1e-9) cube(1);"), 1.0);
+}
+
 #[test]
 fn Offset3D__FarFromTheOriginIsTheSame() {
     // The offset runs at the origin: Manifold's union lost 0.35 of this

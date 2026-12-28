@@ -25,10 +25,11 @@ fn indices(tri: &[u32], offset: usize) -> String {
 /// Every body united, `%` ones too.
 pub fn write_stl(path: &str, bodies: &[ColoredBody]) -> Result<(), String> {
     let solids: Vec<_> = bodies.iter().filter_map(|b| b.body.clone()).filter(|s| !s.is_empty()).collect();
-    if solids.is_empty() {
+    let mesh = join_meshes([&union_welded(solids).get_mesh_gl(-1)]);
+    if mesh.tri_verts.is_empty() {
         return Err(NO_GEOMETRY.into());
     }
-    write_stl_mesh(path, &join_meshes([&union_welded(solids).get_mesh_gl(-1)]), false)
+    write_stl_mesh(path, &mesh, false)
 }
 
 fn normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {

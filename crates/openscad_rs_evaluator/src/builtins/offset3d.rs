@@ -496,12 +496,19 @@ impl<'a> Builder<'a> {
             nbr[e.b].push(e.a);
         }
         // To have no concave edge is not enough: a neighbour can still stand in front of a face that
-        // it has no edge with.
+        // it has no edge with. By more than the angle that FLAT calls flat, or a cube whose sides are
+        // flat to 1e-8 lost its corners.
+        let slack = (2.0 * (1.0 - FLAT)).sqrt();
         let concave = |v: usize| {
-            let front = |t: &usize| nbr[v].iter().any(|u| dot(self.n[*t], self.v[*u] - self.v[v]) > 1e-9 * self.scale);
+            let front = |t: &usize| {
+                nbr[v].iter().any(|u| {
+                    let w = self.v[*u] - self.v[v];
+                    dot(self.n[*t], w) > (1e-9 * self.scale).max(slack * length(w))
+                })
+            };
             self.vert_faces[v].iter().any(front)
         };
-        let concave_at = (0..self.v.len()).map(concave).collect();
+        let mut concave_at: Vec<bool> = (0..self.v.len()).map(concave).collect();
         let vanished: Vec<bool> = (0..self.t.len()).map(|t| self.vanishes(t)).collect();
 
         let count = self.t.len();
@@ -521,6 +528,9 @@ impl<'a> Builder<'a> {
         self.part = (0..count).map(|t| find(&mut part, t)).collect();
         self.flat = (0..count).map(|t| find(&mut flat, t)).collect();
         let is_concave = |e: &&Edge| !self.is_flat(e.ts[0], e.ts[1]) && !self.is_convex(e.ts[0], e.ts[1], e.a, e.b);
+        for e in self.edges.iter().filter(is_concave) {
+            (concave_at[e.a], concave_at[e.b]) = (true, true);
+        }
         self.concave_parts = self.edges.iter().filter(is_concave).map(|e| self.part[e.ts[0]]).collect();
         for t in 0..count {
             self.members.entry(self.flat[t]).or_default().push(t);
@@ -616,13 +626,13 @@ impl<'a> Builder<'a> {
             pts.iter().enumerate().map(|(i, p)| (dot(*p, u), dot(*p, w), i)).collect();
         flat.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let tol = 1e-12 * self.scale * self.scale;
-        let turns = |o: usize, a: usize, b: usize| {
+        let turn = |o: usize, a: usize, b: usize| {
             let (o, a, b) = (flat[o], flat[a], flat[b]);
-            (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0) > tol
+            (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
         };
         let mut hull: Vec<usize> = vec![];
         let mut add = |i: usize, least: usize| {
-            while hull.len() >= least && !turns(hull[hull.len() - 2], hull[hull.len() - 1], i) {
+            while hull.len() >= least && turn(hull[hull.len() - 2], hull[hull.len() - 1], i) <= 0.0 {
                 hull.pop();
             }
             hull.push(i);
@@ -633,6 +643,19 @@ impl<'a> Builder<'a> {
             add(i, lower + 1);
         });
         hull.pop();
+        // Only now those on a side but for rounding. The walk above cannot drop them: where a side runs
+        // along w its order is up to rounding too, and a midpoint that came before a corner took the
+        // corner out.
+        let mut i = 0;
+        while i < hull.len() && hull.len() > 2 {
+            let n = hull.len();
+            if turn(hull[(i + n - 1) % n], hull[i], hull[(i + 1) % n]) > tol {
+                i += 1;
+            } else {
+                hull.remove(i);
+                i = i.saturating_sub(1);
+            }
+        }
         hull.iter().map(|i| pts[flat[*i].2]).collect()
     }
 
@@ -1105,29 +1128,51 @@ fn convex_offset(mesh: &Mesh, pieces: &[Solid], d: f64) -> Option<Solid> {
     (within(&all, &planes_of(&hull)) && within(&mesh_of(&hull).v, &faces)).then_some(hull)
 }
 
-fn offset_centred(m: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
-    if d.abs() < 1e-7 * largest(m.bounding_box().size()).max(1.0) {
-        return m.clone(); // Less than can be told apart in a part of this size.
+/// Whether a triangle is less than `width` across.
+fn has_hairline(mesh: &Mesh, width: f64) -> bool {
+    mesh.t.iter().any(|t| {
+        let [a, b, c] = t.map(|v| mesh.v[v]);
+        length(cross(b - a, c - a)) < width * length(b - a).max(length(c - b)).max(length(a - c))
+    })
+}
+
+fn offset_centred(given: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Solid {
+    if d.abs() < 1e-7 * largest(given.bounding_box().size()).max(1.0) {
+        return given.clone(); // Less than can be told apart in a part of this size.
     }
     let mut timer = PhaseTimer::new();
-    let mesh = mesh_of(m);
+    let mut mesh = mesh_of(given);
     let scale = max_abs(&mesh.v).max(1.0);
-    let tiny = 1e-9 * m.volume().abs().max((d * d * d).abs());
-    // The shells with any volume, and their genus in all.
-    let shape = |x: &Manifold| {
-        let shells: Vec<Manifold> = x.decompose().into_iter().filter(|c| c.volume().abs() > tiny).collect();
+    let tiny = 1e-9 * given.volume().abs().max((d * d * d).abs());
+    // The shells with more volume than `least`, and their genus in all.
+    let shape = |x: &Manifold, least: f64| {
+        let shells: Vec<Manifold> = x.decompose().into_iter().filter(|c| c.volume().abs() > least).collect();
         (shells.len(), shells.iter().map(|c| c.genus()).sum::<i32>())
     };
-    // The simpler one, if nothing but the triangles changed.
-    let if_same = |new: Solid, old: Solid| {
-        if (new.volume() - old.volume()).abs() <= tiny && shape(&new) == shape(&old) {
-            new
-        } else {
-            old
-        }
+    let same = |new: &Solid, old: &Solid, off: f64, least: f64| {
+        (new.volume() - old.volume()).abs() <= off && shape(new, least) == shape(old, least)
     };
+    // The simpler one, if nothing but the triangles changed.
+    let if_same = |new: Solid, old: Solid| if same(&new, &old, tiny, tiny) { new } else { old };
     // Every piece is a source of its own, and simplify() merges nothing across sources.
     let simplified = |x: Solid| if_same(x.as_original().simplify(0.0).into(), x);
+
+    // A step narrower than the hair the pieces are grown by has no normal to speak of, or one that has
+    // nothing to do with the part, and outward its miter goes anywhere (a 2e-11 nick in a box gave a
+    // volume of 3e9). Taken out first, and only as a whole: with the next narrowest left standing, half
+    // collapsed, that one's normal is no better.
+    let mut m = given.clone();
+    if d > 0.0 && has_hairline(&mesh, 1e-9 * scale) {
+        for hair in [1e-9 * scale, 1e-8 * scale, 1e-7 * scale] {
+            let s: Solid = bare(given).simplify(hair).into();
+            let cleaned = mesh_of(&s);
+            if !has_hairline(&cleaned, 30.0 * hair) && same(&s, given, tiny + hair * given.surface_area(), 0.0) {
+                (m, mesh) = (s, cleaned);
+                break;
+            }
+        }
+    }
+    let m = &m;
 
     let mut pieces = vec![];
     let swept = mode == Offset3DMode::Round && d > 0.0;
@@ -1183,8 +1228,15 @@ pub fn offset3d(m: &Solid, d: f64, mode: Offset3DMode, segs: i32) -> Solid {
     // At the origin: far from it the library loses material.
     let b = m.bounding_box();
     let c = (b.min + b.max) / 2.0;
-    let mut mesh = mesh_of(&offset_centred(&bare(&m.translate(-c)), d, mode, segs.max(3) as usize));
-    mesh.v.iter_mut().for_each(|v| *v += c);
+    // And at a size of 1 or more, as the smallest lengths it tells apart are set against that: a power
+    // of two moves no digit. Not so large that the rounding of a place far from the origin shows (1e-16
+    // of it). A huge part is made smaller, as the squares of 1e160 are infinite.
+    let size = max_abs(&[b.max - c]).max(d.abs()).max(1e-6 * max_abs(&[c]));
+    let up = if size < 1.0 || size > 1e15 { 2f64.powi((-size.log2()).ceil().min(1000.0) as i32) } else { 1.0 };
+    let mut mesh = mesh_of(&m.translate(-c));
+    mesh.v.iter_mut().for_each(|v| *v = *v * up);
+    let mut mesh = mesh_of(&offset_centred(&from_mesh(&mesh), d * up, mode, segs.max(3) as usize));
+    mesh.v.iter_mut().for_each(|v| *v = *v / up + c);
     from_mesh(&mesh)
 }
 

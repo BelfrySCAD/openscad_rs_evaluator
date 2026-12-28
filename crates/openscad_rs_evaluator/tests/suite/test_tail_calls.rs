@@ -292,3 +292,16 @@ fn TailCalls__ListsPrependedToTheSameListDoNotSeeEachOther() {
     let script = "function f(i, acc) = i == 20 ? acc : f(i + 1, [i, each acc]);\na = f(0, []);\nb = concat([100], a);\nc = [200, each a];\nd = concat(a, [300]);\necho(b[0], c[0], d[0], d[20], len(a), a[0], b[1], c[1]);";
     assert_eq!(run_capturing_echo(script), "ECHO: 100, 200, 19, 300, 20, 19, 19, 19");
 }
+
+// Each read walked up through every call still running: half a minute here, and hours for a runaway
+// recursion before its error.
+#[test]
+fn TailCalls__ReadingADollarVariableTakesNoLongerInADeepRecursion() {
+    let script = "$x = 1;
+        function tail(n, d = $x) = n == 0 ? d : tail(n - 1);
+        function deep(n) = n == 0 ? 0 : $x + deep(n - 1);
+        echo(tail(200000), deep(100000));";
+    let start = std::time::Instant::now();
+    assert_eq!(run_capturing_echo(script), "ECHO: 1, 100000");
+    assert!(start.elapsed().as_secs() < 8);
+}

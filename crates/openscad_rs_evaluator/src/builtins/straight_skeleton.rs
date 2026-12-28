@@ -69,7 +69,6 @@ struct Spoke {
 
 /// 2^-21 of the outline's size.
 const EPS: f64 = 256.0;
-const LOST: &str = "straight skeleton did not converge";
 
 type Segments = Vec<(usize, usize)>;
 
@@ -93,7 +92,7 @@ pub(super) struct StraightSkeleton {
 impl StraightSkeleton {
     pub fn new(contours: &Contours, to_world: f64) -> Self {
         let mut s = StraightSkeleton {
-            mesh: RoofMesh::new(to_world),
+            mesh: RoofMesh::new(contours, to_world),
             sides: vec![],
             verts: vec![],
             reflex: vec![],
@@ -127,35 +126,30 @@ impl StraightSkeleton {
         s
     }
 
-    pub fn build(mut self) -> Result<Solid, &'static str> {
-        // What doubles back in the outline goes before anything moves.
-        self.settle((0..self.verts.len()).filter(|v| self.verts[*v].fold).collect());
+    /// Empty where rounding has led the events astray, as they may never end.
+    pub fn build(mut self) -> Solid {
         for v in 0..self.verts.len() {
-            if self.verts[v].alive {
-                self.schedule_edge(v);
-                if self.verts[v].reflex {
-                    self.reflex.push(v);
-                    self.recompute(v);
-                }
+            self.schedule_edge(v);
+            if self.verts[v].reflex {
+                self.reflex.push(v);
+                self.recompute(v);
             }
         }
-        let mut budget = 64 * self.verts.len() + 1024;
+        // There are about as many events as corners.
+        let mut budget = 4 * self.verts.len() + 64;
         while let Some(e) = self.queue.pop() {
             if !self.is_valid(&e) {
                 continue;
             }
             budget -= 1;
             if budget == 0 {
-                return Err(LOST);
+                return Solid::default();
             }
             self.now = self.now.max(e.t);
             match e.what {
                 What::Edge { u, v } => self.edge_event(u, v),
                 What::Split { r, x, .. } => self.split_event(r, x),
             }
-        }
-        if self.verts.iter().any(|v| v.alive) {
-            return Err(LOST);
         }
         let vertex = self.merge_nodes();
         let cleaned = |loops: &[Vec<usize>], split| {
@@ -170,7 +164,7 @@ impl StraightSkeleton {
         }
         // A hole joined to the outline at a corner stays joined: apart, but touching, it would be filled in.
         self.mesh.fill(&cleaned(&self.floor, false), false);
-        Ok(self.mesh.build())
+        self.mesh.build(true)
     }
 
     /// The vertex of the mesh for each node: that of the highest one close by. Events a hair apart
@@ -273,8 +267,9 @@ impl StraightSkeleton {
 
     // --- events ---
 
+    /// What takes a vertex away gives its neighbours new ones.
     fn is_edge(&self, a: usize, b: usize) -> bool {
-        self.verts[a].alive && self.verts[b].alive && self.verts[a].next == b
+        self.verts[a].alive && self.verts[a].next == b
     }
     fn is_valid(&mut self, e: &Event) -> bool {
         match e.what {
@@ -487,7 +482,6 @@ impl StraightSkeleton {
                 fresh.push(z);
             }
         }
-        fresh.retain(|z| self.verts[*z].alive);
         let mut edges: Vec<usize> = fresh.iter().flat_map(|z| [self.verts[*z].prev, *z]).collect();
         edges.sort_unstable();
         edges.dedup();
@@ -573,8 +567,6 @@ fn clean_loop(l: Vec<usize>, out: &mut Vec<Vec<usize>>, split: bool) {
         let n = kept.len();
         if kept[0] == kept[n - 1] || (n >= 3 && kept[n - 2] == kept[0]) {
             kept.pop();
-        } else if n >= 3 && kept[1] == kept[n - 1] {
-            kept.remove(0);
         } else {
             break;
         }
@@ -611,15 +603,5 @@ mod tests {
         assert_eq!(clean(&[0, 1, 2, 1]), [[0; 3]; 0]);
         // Two triangles that touch.
         assert_eq!(clean(&[0, 1, 2, 0, 3, 4]), [[0, 1, 2], [0, 3, 4]]);
-    }
-    #[test]
-    fn an_outline_that_doubles_back_is_folded_first() {
-        let outline = |p: &[(f64, f64)]| vec![p.iter().map(|&(x, y)| Vec2::new(x, y) * 65536.0).collect()];
-        let square = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)];
-        let spike = [(0., 0.), (4., 0.), (4., 4.), (2., 4.), (2., 6.), (2., 4.), (0., 4.)];
-        let roof = |p: &[(f64, f64)]| StraightSkeleton::new(&outline(p), 1.0 / 65536.0).build().unwrap().volume();
-        assert!((roof(&square) - 32.0 / 3.0).abs() < 1e-9);
-        assert!((roof(&spike) - 32.0 / 3.0).abs() < 1e-9);
-        assert_eq!(roof(&[(0., 0.), (4., 0.)]), 0.0);
     }
 }

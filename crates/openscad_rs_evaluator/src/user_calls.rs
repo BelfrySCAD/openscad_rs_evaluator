@@ -229,7 +229,6 @@ impl Evaluator {
             let c = default_ctx.get_or_insert_with(|| EvalContext {
                 dyn_: ctx.dyn_.clone(),
                 let_: inner.let_.open_sibling(),
-                dyn_positions: ctx.dyn_positions.clone(),
                 via_children: false,
                 ..inner.clone()
             });

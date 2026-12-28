@@ -235,11 +235,7 @@ fn apply_defaults(ev: &mut Evaluator, f: &mut VmFrame, caller: &EvalContext, run
     for (i, p) in chunk.params.iter().enumerate().filter(|(i, _)| !bound[*i]) {
         let mut v = Value::Undef;
         if !chunk.default_code[i].is_empty() {
-            let ctx = EvalContext {
-                dyn_: caller.dyn_.clone(),
-                dyn_positions: caller.dyn_positions.clone(),
-                ..f.ctx().clone()
-            };
+            let ctx = EvalContext { dyn_: caller.dyn_.clone(), ..f.ctx().clone() };
             let mut d = new_frame(ev, &chunk, ctx);
             d.code = Some(i);
             d.slots.clone_from(&f.slots);
@@ -392,7 +388,7 @@ fn may_call_out(op: Op) -> bool {
     use Op::*;
     !matches!(
         op,
-        PushConst | PushBool | LoadLocal | StoreLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
+        PushConst | PushBool | LoadLocal | StoreLocal | StoreLetLocal | StoreDyn | Jump | JumpIfFalse | JumpIfTrue | OpenLocalScope
             | BuildList | AccumOpen | AccumAppendOne | AccumAppendEach | AccumClose | AccumMergeEach | IterNext
             | LoadUpvalue | MakeClosure | MakeModuleClosure | PatchClosureCapture | BindReference | OpenExprScope
             | CloseExprScope | OpenLetScope | StoreLetVar | SetLastIfTaken | CsgGroupStart | CsgGroupEnd | ForIterEnd
@@ -644,7 +640,21 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             let (y, x) = (f.pop(), f.pop());
             f.stack.push(ev.apply_binary(kind, &x, &y, pos)?);
         }
-        Op::OpenLocalScope => f.slots[a..a + ins.b as usize].fill(Value::Undef),
+        Op::OpenLocalScope => {
+            f.slots[a..a + ins.b as usize].fill(Value::Undef);
+            if ins.c > 0 {
+                let let_ = f.ctx().let_.open_child(false);
+                for (name, slot) in &chunk.late_lets[ins.c as usize - 1].outer {
+                    let_.set(name, f.slots[*slot].clone());
+                }
+                let inner = EvalContext { let_, ..f.ctx().clone() };
+                f.ctx_chain.push(inner);
+            }
+        }
+        Op::StoreLetLocal => {
+            f.slots[a] = f.pop();
+            f.ctx().let_.set(&chunk.names[ins.b as usize], f.slots[a].clone());
+        }
         Op::BuildList => {
             let items = f.stack.split_off(f.stack.len() - a);
             f.stack.push(Value::list(items));
@@ -714,7 +724,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             if let Some(stmt) = &site.statement {
                 let children = &stmt.as_::<ModularArgs>().children;
                 if !children.is_empty() {
-                    ev.eval_children(children, f.ctx())?;
+                    // A block of its own.
+                    ev.eval_children(children, &f.ctx().child_ctx(CtxOverrides::default()))?;
                 }
             }
         }
@@ -899,7 +910,6 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
         Op::StoreModuleVar => {
             let v = f.pop();
             let node = ins.pos.as_ref().expect("the assignment");
-            ev.warn_overwritten(node, f.ctx());
             ev.assign(node, v, f.ctx());
         }
         Op::AssertPass => {
@@ -908,7 +918,8 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             if site.is_statement {
                 let children = &site.node.as_::<ModularArgs>().children;
                 if !children.is_empty() {
-                    ev.eval_children(children, f.ctx())?;
+                    // A block of its own.
+                    ev.eval_children(children, &f.ctx().child_ctx(CtxOverrides::default()))?;
                 }
             }
         }

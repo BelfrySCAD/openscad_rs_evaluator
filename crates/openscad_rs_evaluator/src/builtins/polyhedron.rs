@@ -128,8 +128,12 @@ fn triangulate_face(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     if let [a, b, c] = *face {
         return emit(out, [a, b, c]);
     }
+    // The tessellator multiplies coordinates in single precision and never ends on an infinity: a face
+    // that large is given to it smaller, by a power of two.
+    let largest = face.iter().flat_map(|i| verts[*i]).fold(0.0, |m: f64, c| m.max(c.abs()));
+    let by = if largest > 1e15 { 0.5f64.powi(largest.log2() as i32) } else { 1.0 };
     // Points that are equal in single precision are one.
-    let single = |i: usize| verts[i].map(|c| c as f32);
+    let single = |i: usize| verts[i].map(|c| (c * by) as f32);
     let mut face = face.to_vec();
     face.dedup_by(|b, a| single(*a) == single(*b));
     while face.len() > 1 && single(face[0]) == single(face[face.len() - 1]) {
