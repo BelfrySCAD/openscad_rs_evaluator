@@ -3,6 +3,7 @@
 use crate::common::*;
 use crate::test_import_export::{failure_of, import_file, load_text};
 use openscad_rs_evaluator::import_svg::{load_svg, SvgOptions};
+use openscad_rs_evaluator::segments::Discretizer;
 use std::f64::consts::PI;
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -505,6 +506,20 @@ fn SvgImport__MarkupAroundTheDrawingMustBeWellFormed() {
         (format!("<svg>]]>{SVG_RECT}</svg>"), "refused"),
     ] {
         assert_eq!(svg_outcome(&text), outcome, "{text}");
+    }
+}
+
+// OpenSCAD 2026.11-RC1 draws this curve with $fn segments however many they
+// are, until its grid runs out of points to put them on: some 90,000 at
+// $fn=100000 and at 1e6 alike. From 1e6 up we fell back to 20.
+#[test]
+fn SvgImport__ABezierStaysFineAtAHugeFn() {
+    let curves = "<svg><path d=\"M0,0 Q50,100 100,0 z\"/><path d=\"M200,0 C200,100 300,100 300,0 z\"/></svg>";
+    for (fn_, points) in [(1000.0, 1001), (1e6, 100001), (1e300, 100001)] {
+        let options = SvgOptions { disc: Discretizer { fn_, ..Default::default() }, ..Default::default() };
+        let read = load_text(|path| load_svg(path, &options), "fine.svg", curves);
+        let sizes: Vec<usize> = read.contours.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [points, points], "{fn_}");
     }
 }
 
