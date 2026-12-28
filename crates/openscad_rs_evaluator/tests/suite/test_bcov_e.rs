@@ -547,6 +547,18 @@ fn BcovExport2d__AModelTooBigForThePaperSaysSo() {
 }
 
 #[test]
+fn BcovExport2d__AGridSizeThatIsNoSizeMeansTwoMillimetres() {
+    let grid = |grid_size: f64| {
+        pdf_of(&[flat(square(10.0, 10.0))], &ExportPdfOptions { show_grid: true, grid_size, ..plain_pdf() })
+    };
+    let two = grid(2.0);
+    assert!(grid(5.0) != two);
+    for size in [0.0, 0.5, -3.0, f64::NAN] {
+        assert!(grid(size) == two, "{size}");
+    }
+}
+
+#[test]
 fn BcovExport2d__AStreamDeflateCannotShrinkIsWrittenRaw() {
     // Neither stroked nor filled: a few dozen characters of path and no more,
     // ended with `n`, which paints nothing.
