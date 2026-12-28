@@ -81,12 +81,13 @@ pub fn document_root() -> String {
 }
 
 /// `path` as seen from the directory `base`, links resolved; unchanged when it is not absolute,
-/// `base` is empty, or there is no way from one to the other.
+/// `base` is empty, the system refuses either, or there is no way from one to the other.
 pub fn relative_to(path: &str, base: &str) -> String {
     if base.is_empty() || !Path::new(path).is_absolute() {
         return path.into();
     }
-    let (p, b) = (PathBuf::from(utf8_path::weakly_canonical(path)), PathBuf::from(utf8_path::weakly_canonical(base)));
+    let real = |p| utf8_path::try_weakly_canonical(p).map(PathBuf::from);
+    let (Ok(p), Ok(b)) = (real(path), real(base)) else { return path.into() };
     let (p, b): (Vec<Component>, Vec<Component>) = (p.components().collect(), b.components().collect());
     let shared = p.iter().zip(&b).take_while(|(x, y)| x == y).count();
     #[cfg(windows)] // on another drive

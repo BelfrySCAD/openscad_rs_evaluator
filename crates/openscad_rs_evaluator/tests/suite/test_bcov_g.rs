@@ -811,6 +811,33 @@ fn BcovApi__AGenerateTimeWarningWithNoPositionNamesTheCall() {
     assert_eq!(said.all(), ["WARNING: w, from main.scad, line 4"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn BcovApi__APathTheSystemRefusesIsUsedAsGiven() {
+    // With the current directory gone a relative name cannot be made absolute. That takes a process of
+    // its own, which runs this test again.
+    const GONE: &str = "OSCAD_RS_TEST_DIRECTORY_IS_GONE";
+    if std::env::var_os(GONE).is_some() {
+        assert_eq!(normal_use_path("sub/../x.scad"), "x.scad");
+        return;
+    }
+    let base = std::env::temp_dir().to_str().unwrap().trim_end_matches('/').to_string();
+    let too_long = format!("{base}/{}/a.scad", "x".repeat(5000));
+    assert_eq!(relative_to(&too_long, &base), too_long);
+
+    let dir = Dir::new();
+    let out = std::process::Command::new("sh")
+        .args(["-c", "rmdir \"$PWD\" && exec \"$0\" --exact \"$1\""])
+        .arg(std::env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .current_dir(dir.path())
+        .env(GONE, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
 #[test]
 fn BcovApi__CallArgsSettersReplace() {
     let mut args = CallArgs { positional: vec![(0, num(2.0))], ..Default::default() };
