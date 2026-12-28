@@ -251,7 +251,7 @@ fn ruler(x: &Axis, y: &Axis, texts: &mut String) -> String {
     out
 }
 fn grid(x: &Axis, y: &Axis, size: f64) -> String {
-    let size = if size < 1.0 { 2.0 } else { size };
+    let size = if size >= 1.0 { size } else { 2.0 }; // also for a NaN
     // Which lines are heavy: up to 10 mm, one each 10 mm or so; above, each `size`-th.
     let major = (if size > 10.0 { size } else { 10.0 / size }) as i64;
     let pen = |i: i64| {
@@ -386,5 +386,11 @@ mod tests {
         assert_eq!(num(-0.00001), "0");
         assert_eq!(num(100.0), "100");
         assert_eq!(num(1.0 / 3.0), "0.3333");
+    }
+    #[test]
+    #[allow(non_snake_case)]
+    fn BcovColors__ExportColorsFallBackToWhite() {
+        assert_eq!(color("nosuch"), "1 1 1");
+        assert_eq!(color("#f00"), "1 0 0");
     }
 }

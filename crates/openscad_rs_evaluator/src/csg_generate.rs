@@ -490,3 +490,77 @@ pub fn profile_label(label: &Value, node: &NodeRef) -> String {
         v => crate::value::fmt_value(v),
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+    use crate::eval_context::EvalContext;
+    use crate::evaluator::EvalOptions;
+    use openscad_rs_parser::{build_scopes, get_ast_from_string};
+
+    fn with_cache() -> Evaluator {
+        Evaluator::new(EvalOptions { cache: Some(Arc::default()), ..Default::default() })
+    }
+    fn cube() -> Solid {
+        manifold_rust::manifold::Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false).as_original().into()
+    }
+
+    #[test]
+    fn BcovGenerate__AReusedBodysFacesFallToTheLineThatReusedIt() {
+        // Without an attribution: the shape's own line, unless that is the one
+        // whose body was cached, or unknown, which are the reusing node's to claim.
+        let ast = get_ast_from_string("cube(1);\nsphere(1);\ncylinder(1);\n", false, "<string>").unwrap();
+        let mut ev = with_cache();
+        let tree = ev.resolve_tree(&ast, &EvalContext::make_root(&build_scopes(&ast))).unwrap();
+        ev.generate_tree(&tree).unwrap();
+        let (producer, inner, reuser) = (&ast[0], &ast[1], &ast[2]);
+        let mut hit = CsgNode::default();
+        hit.node = Some(reuser.clone());
+        let hit = Rc::new(hit);
+        let mut restamped = |at: &CsgRef, was: Option<&NodeRef>, place: Option<u32>| {
+            // Two copies of one original, so one id on two runs.
+            let cube = cube();
+            let id = cube.original_id() as u32;
+            if let Some(was) = was {
+                ev.id_to_node.insert(id, was.clone());
+            }
+            let away = cube.transform(&Mat3x4 { w: Vec3::new(5.0, 0.0, 0.0), ..NO_TURN });
+            let mut bodies = [ColoredBody::solid(cube.plus(&away))];
+            let attribution: Vec<_> = place.map(|p| (id, p)).into_iter().collect();
+            ev.restamp_cached_ids(&mut bodies, at, at.node.as_ref().unwrap(), Some(producer), &attribution);
+            let body = bodies[0].body.as_ref().unwrap();
+            let ids = body.get_mesh_gl(-1).run_original_id;
+            assert_eq!(ids.len(), 2);
+            assert_eq!(ids[0], ids[1]);
+            assert!((body.volume() - 2.0).abs() < 1e-9);
+            ev.id_to_node[&ids[0]].clone()
+        };
+        let mut expect = |at: &CsgRef, was: Option<&NodeRef>, place: Option<u32>, want: &NodeRef| {
+            assert!(Arc::ptr_eq(&restamped(at, was, place), want), "{place:?}");
+        };
+        expect(&hit, Some(inner), None, inner);
+        expect(&hit, Some(producer), None, reuser);
+        expect(&hit, None, None, reuser);
+        // In a numbered tree an attribution names a node by its place after the
+        // hit's; one past the end of the tree names none.
+        let first = &tree[0];
+        assert_eq!(first.preorder.get(), Some(0));
+        expect(first, Some(inner), Some(2), tree[2].node.as_ref().unwrap());
+        expect(first, Some(inner), Some(1000), inner);
+        expect(first, Some(inner), None, inner);
+    }
+
+    #[test]
+    fn BcovGenerate__AShapeMadeOutsideAnyNodeHasNoMinter() {
+        let ast = get_ast_from_string("cube(1);", false, "<string>").unwrap();
+        let mut ev = with_cache();
+        let made = ev.tag_generated(cube(), &ast[0], &Value::Undef);
+        let id = made.body.unwrap().original_id() as u32;
+        assert!(Arc::ptr_eq(&ev.id_to_node[&id], &ast[0]));
+        assert!(ev.id_to_minter.is_empty());
+        let node = CsgRef::default();
+        ev.note_minted(id, Some(&node));
+        assert!(Rc::ptr_eq(&ev.id_to_minter[&id], &node));
+    }
+}

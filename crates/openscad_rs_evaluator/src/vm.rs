@@ -898,6 +898,7 @@ fn step(ev: &mut Evaluator, f: &mut VmFrame, chunk: &Rc<CompiledChunk>, ins: &In
             }
         }
         Op::Cover => ev.cover_hit(&chunk.native_statements[a]),
+        Op::NotCode => return Err(ev.not_code(ins.pos.as_ref().expect("its node"))),
         Op::CheckDebugStatement | Op::NativeCheckDebugExprLevel => {
             let expr_level = ins.op == Op::NativeCheckDebugExprLevel;
             if !expr_level {
@@ -1132,4 +1133,44 @@ pub fn run_expr_chunk(ev: &mut Evaluator, chunk: Rc<CompiledChunk>, ctx: &EvalCo
 pub fn run_module_body(ev: &mut Evaluator, chunk: Rc<CompiledChunk>, ctx: &EvalContext) -> EvalResult<()> {
     let f = new_frame(ev, &chunk, ctx.clone());
     drive(ev, f).map(drop)
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    fn parsed(code: &str) -> (NodeList, EvalContext) {
+        let ast = get_ast_from_string(code, false, "<string>").unwrap();
+        let ctx = EvalContext::make_root(&build_scopes(&ast));
+        (ast, ctx)
+    }
+
+    #[test]
+    fn BcovLimits__TooDeepInAStatementListWithNoCodeIsStillAnError() {
+        let (ast, ctx) = parsed("function f() = 1;");
+        let mut ev = Evaluator::default();
+        ev.vm_native_depth = MAX_NATIVE_DEPTH;
+        let e = ev.eval_children(&ast, &ctx).expect_err("too deep");
+        assert_eq!(e.to_string(), "ERROR: Recursion too deep (native call stack)");
+    }
+
+    #[test]
+    fn BcovLimits__AModuleOrChildrenPastTheCallLimitIsALocatedError() {
+        // A million functions deep already, with room for `room` frames more. Built here because making the
+        // calls takes seconds; the run only goes down to its own frame.
+        let (ast, ctx) = parsed("module m() children();\nm() cube(1);");
+        let mut ev = Evaluator::default();
+        let mut run = |room| {
+            ev.vm_call_stack.resize_with(MAX_CALL_DEPTH - room, Default::default);
+            let r = ev.evaluate(&ast, &ctx, &Default::default(), true);
+            r.map_or_else(|e| e.to_string(), |_| "<no error>".into())
+        };
+        assert_eq!(run(3), "<no error>"); // the file, m and its children
+        let e = run(2);
+        let start = "ERROR: Recursion too deep while forwarding children() in file <string>, line 1";
+        assert!(e.starts_with(start), "{e}");
+        let e = run(1);
+        assert!(e.starts_with("ERROR: Recursion detected calling module 'm' in file <string>, line 1"), "{e}");
+    }
 }

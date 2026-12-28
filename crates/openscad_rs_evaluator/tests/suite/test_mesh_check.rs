@@ -523,7 +523,7 @@ fn MeshCheck__BothPrecisionsAgreeOnEveryFixture() {
         let (fixed, r) = repair_mesh(&m, DEFAULT_WELD_TOLERANCE);
         let (fixed64, r64) = repair_mesh(&m64, DEFAULT_WELD_TOLERANCE);
         assert_eq!(r.summary(), r64.summary(), "{name}");
-        assert_eq!(r.did_anything(), !r.summary().is_empty(), "{name}");
+        assert_eq!(r.did_anything() || r.unfilled_holes > 0, !r.summary().is_empty(), "{name}");
         assert_eq!(wide(&fixed.tri_verts), fixed64.tri_verts, "{name}");
         assert_eq!(check_mesh(&fixed).summary(), check_mesh(&fixed64).summary(), "{name}");
 

@@ -1,5 +1,7 @@
 //! What the file readers share: size limits, reading a file, and numbers as C's strtod reads them.
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// A small file can expand without end, by naming its own parts over and over.
@@ -13,13 +15,19 @@ pub fn too_deep(what: &str) -> String {
     format!("{what}: nests more than {MAX_IMPORT_DEPTH} levels deep")
 }
 
-/// The whole file. A directory reads as an empty one.
-pub fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(bytes),
-        Err(_) if Path::new(path).is_dir() => Ok(vec![]),
-        Err(_) => Err(format!("could not open '{path}'")),
+/// The whole file, or which of "open" and "read" failed. A directory reads as an empty one.
+pub(crate) fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
+    if Path::new(path).is_dir() {
+        return Ok(vec![]);
     }
+    let mut file = File::open(path).map_err(|_| "open")?;
+    let mut bytes = vec![];
+    // A pipe has no end to go to, and could be read without end.
+    let read = file.seek(SeekFrom::End(0)).and_then(|_| file.rewind()).and_then(|()| file.read_to_end(&mut bytes));
+    read.map_or(Err("read"), |_| Ok(bytes))
+}
+pub fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
+    read_file(path).map_err(|what| format!("could not {what} '{path}'"))
 }
 /// Bytes that are not UTF-8 become U+FFFD.
 pub fn to_text(bytes: Vec<u8>) -> String {
@@ -148,10 +156,10 @@ fn hex(s: &[u8]) -> (f64, usize, bool) {
 }
 
 /// All of `s` as a number that a normal double can hold: 1e999 and 1e-400 are none, as in OpenSCAD
-/// 2026.11-RC1.
+/// 2026.11-RC1. (Nor is a subnormal in hex, which OpenSCAD does read.)
 pub fn parse_number(s: &str) -> Option<f64> {
     let n = strtod(s.as_bytes());
-    (!s.is_empty() && n.used == s.len() && !n.out_of_range).then_some(n.value)
+    (!s.is_empty() && n.used == s.len() && !n.out_of_range && !n.value.is_subnormal()).then_some(n.value)
 }
 /// Is the value of this DXF group code a number? The others are not read.
 pub fn is_dxf_number(code: i64) -> bool {

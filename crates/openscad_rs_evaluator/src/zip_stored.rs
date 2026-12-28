@@ -1,5 +1,6 @@
 //! ZIP archives: a .3mf file is one, and an .amf file may be.
 
+use crate::import_text::read_file;
 use miniz_oxide::deflate::{compress_to_vec, compress_to_vec_zlib};
 use miniz_oxide::inflate::decompress_slice_iter_to_slice;
 
@@ -197,6 +198,12 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
             e.method
         ));
     }
+    // DEFLATE makes nothing more than 1032 times smaller: refused before so much memory is taken.
+    let most = i32::MAX as u64;
+    let too_big = e.compressed > most || e.uncompressed > most || e.uncompressed > e.compressed * 1032 + 1024;
+    if e.method == DEFLATED && too_big {
+        return Err(format!("'{path}': entry '{name}' declares an impossible size"));
+    }
     let size = file.len() as u64;
     let header = e.local_header;
     if header > size || size - header < 30 || u32_at(file, header as usize) != LOCAL_HEADER {
@@ -211,11 +218,6 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
     if e.method == STORED {
         return Ok(data.to_vec());
     }
-    // DEFLATE makes nothing more than 1032 times smaller: refused before so much memory is taken.
-    let most = i32::MAX as u64;
-    if e.compressed > most || e.uncompressed > most || e.uncompressed > e.compressed * 1032 + 1024 {
-        return Err(format!("'{path}': entry '{name}' declares an impossible size"));
-    }
     let mut out = vec![0; e.uncompressed as usize];
     match decompress_slice_iter_to_slice(&mut out, std::iter::once(data), false, false) {
         Ok(n) if n == out.len() => Ok(out),
@@ -224,7 +226,10 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
 }
 
 fn read_first(path: &str, wanted: impl Fn(&[u8]) -> bool, missing: &str) -> Result<Vec<u8>, String> {
-    let file = std::fs::read(path).map_err(|_| format!("Could not open '{path}' for reading"))?;
+    let file = read_file(path).map_err(|what| match what {
+        "open" => format!("Could not open '{path}' for reading"),
+        _ => format!("Could not read '{path}'"),
+    })?;
     let entries = read_directory(&file, path)?;
     let e = entries.iter().find(|e| wanted(&e.name)).ok_or_else(|| format!("'{path}': no entry {missing}"))?;
     extract(&file, path, e)

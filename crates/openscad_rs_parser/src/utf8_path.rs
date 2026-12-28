@@ -1,6 +1,7 @@
 //! Path helpers that keep paths as text, with std::filesystem's results where Rust's own
 //! `Path` methods tidy more than the C++ did (`./` in an absolute path, for one).
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 /// `path` against the current directory, as fs::absolute: nothing is tidied.
@@ -100,23 +101,31 @@ pub fn canonical(path: &Path) -> std::io::Result<String> {
     })
 }
 
-/// `path` with every symlink resolved as far as it exists, the rest tidied. An empty one is the
-/// current directory.
+/// `path` with every symlink resolved as far as it exists, the rest tidied; unchanged when the system
+/// refuses it. An empty one is the current directory.
 pub fn weakly_canonical(path: &str) -> String {
+    try_weakly_canonical(path).unwrap_or_else(|_| path.into())
+}
+/// As fs::weakly_canonical: an error when the system refuses `path`, such as one that is too long.
+pub fn try_weakly_canonical(path: &str) -> std::io::Result<String> {
     let mut at = Path::new(if path.is_empty() { "." } else { path });
     let mut rest = vec![];
     loop {
-        if let Ok(real) = canonical(at) {
-            let mut real = std::path::PathBuf::from(real);
-            real.extend(rest.iter().rev());
-            return lexically_normal(&real.to_string_lossy());
+        match canonical(at) {
+            Ok(real) => {
+                let mut real = std::path::PathBuf::from(real);
+                real.extend(rest.iter().rev());
+                return Ok(lexically_normal(&real.to_string_lossy()));
+            }
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Err(e),
+            Err(_) => {}
         }
         match (at.parent(), at.file_name()) {
             (Some(up), Some(name)) => {
                 rest.push(name);
                 at = up;
             }
-            _ => return lexically_normal(path),
+            _ => return Ok(lexically_normal(path)),
         }
     }
 }

@@ -828,3 +828,19 @@ pub fn append_each_into(out: &mut Vec<Value>, v: &Value) {
         _ => out.push(v.clone()),
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn BcovValues__ARangeStopsAtItsEndEvenBelowItsMaximumCount() {
+        let values = |start, step, end, max_count| {
+            let it = IterableValues::of(IterSource::Range { range: OscRange { start, step, end }, max_count });
+            (it.size(), it.iter().map(|v| fmt_value(&v) + " ").collect::<String>())
+        };
+        assert_eq!(values(0.0, 1.0, 2.5, 100), (3, "0 1 2 ".into()));
+        assert_eq!(values(1.0, 0.0, 5.0, 3), (0, String::new())); // a zero step reaches nothing
+    }
+}

@@ -231,3 +231,33 @@ impl Evaluator {
         ]))
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+    use crate::evaluator::EvalOptions;
+    use openscad_rs_parser::{build_scopes, get_ast_from_string};
+    use std::cell::RefCell;
+
+    #[test]
+    fn BcovRenderModule__WithNoLookupScopeItSearchesTheContexts() {
+        let ast = get_ast_from_string("module m(s) cube(s);", false, "<string>").unwrap();
+        let log = Rc::new(RefCell::new(vec![]));
+        let said = log.clone();
+        let echo = Rc::new(move |m: &str| said.borrow_mut().push(m.to_string()));
+        let mut ev = Evaluator::new(EvalOptions { echo: Some(echo), ..Default::default() });
+        let mut ctx = EvalContext::make_root(&build_scopes(&ast));
+        // Geometry can only be measured while a script runs.
+        ev.in_resolve_pass = true;
+        ev.tree_stack.push(vec![]);
+        let args = || vec![(None, Value::from("m")), (None, Value::Num(2.0))];
+        let found = ev.eval_render_module(args(), &ctx, &ast[0], None).unwrap();
+        ctx.scope = None;
+        let lost = ev.eval_render_module(args(), &ctx, &ast[0], None).unwrap();
+        let volume = found.as_object().expect("an object").find("volume").and_then(Value::as_num).unwrap();
+        assert!((volume - 8.0).abs() < 1e-9);
+        assert!(lost.is_undef());
+        assert!(log.borrow().iter().any(|m| m.contains("no user-defined module named 'm'")), "{log:?}");
+    }
+}

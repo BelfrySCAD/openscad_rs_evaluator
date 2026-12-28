@@ -551,11 +551,13 @@ impl<'a> Compiler<'a> {
                     self.expr(&a.body, locals, tail);
                 }
             },
-            _ => {
-                let children = &node.as_::<RenderExpression>().children;
+            NodeData::RenderExpression(r) => {
                 // In a literal they may also read what is around that.
                 self.chunk.upvalues.extend(Self::capture_visible(self.enclosing.iter().rev()));
-                self.wrap(WrapKind::Measure, "render", node, children, false, locals.flatten().collect());
+                self.wrap(WrapKind::Measure, "render", node, &r.children, false, locals.flatten().collect());
+            }
+            _ => {
+                self.emit_at(Op::NotCode, 0, 0, node);
             }
         }
     }
@@ -575,6 +577,10 @@ impl<'a> Compiler<'a> {
             }
         }
         let code = inner.default_code.iter().chain([&inner.body]).flatten();
+        if code.clone().any(|i| i.op == Op::NotCode) {
+            self.emit_at(Op::NotCode, 0, 0, node);
+            return;
+        }
         let free: Vec<_> = code.filter(|i| matches!(i.op, Op::LoadFree | Op::LoadFreeNoWarn)).collect();
         let has_free = free.iter().any(|i| i.op == Op::LoadFree);
         // A module literal in it opens its own capture from this one's.

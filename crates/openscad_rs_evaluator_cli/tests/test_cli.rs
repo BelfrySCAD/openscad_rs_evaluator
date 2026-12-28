@@ -1,9 +1,11 @@
 //! The command line and its debugger, run in this process.
 #![allow(non_snake_case)]
 
-use openscad_rs_evaluator::debug_hooks::DebugStop;
+use openscad_rs_evaluator::debug_hooks::{DebugAction, DebugFrame, DebugStop, ErrorStop, PostRunAction};
 use openscad_rs_evaluator::debug_repl::{DebugRepl, Input, Output};
+use openscad_rs_evaluator::eval_error::{CallStackFrame, FrameKind};
 use openscad_rs_evaluator::export::EXPORT_EXTENSIONS;
+use openscad_rs_evaluator::value::fmt_value;
 use openscad_rs_evaluator_cli::{lines_input, run_cli};
 use std::cell::RefCell;
 use std::io::Cursor;
@@ -1081,12 +1083,6 @@ fn CliDebugRepl__BreakpointBuiltinStopsAContinue() {
 // -- small corners --
 
 #[test]
-fn Cli__ASecondFileNameIsIgnored() {
-    let (script, out) = (write_script("a.scad", CUBE), scratch("a.stl"));
-    let r = run(&[&script, "no_such_file.scad", "-o", &out]);
-    assert_eq!((r.code, exists(&out)), (0, true));
-}
-#[test]
 fn Cli__AFolderIsNoScript() {
     let folder = scratch("folder.scad");
     std::fs::create_dir_all(&folder).unwrap();
@@ -1094,11 +1090,76 @@ fn Cli__AFolderIsNoScript() {
     assert_eq!(r.code, 1);
     assert!(r.err.starts_with("ERROR: "), "{}", r.err);
 }
+
+// -- the C++ tests of test_bcov_d.cpp --
+
 #[test]
-fn Cli__TheDebuggerShowsDefaultsOfParameters() {
-    let script = write_script("a.scad", "function f(a, b=2) = a + b;\ncube(f(1));\n");
-    let r = run_with(&[&script, "-o", &scratch("a.stl"), "--debug"], &["info functions", "quit"]);
-    assert!(r.out.contains("f(a, b=2)"), "{}", r.out);
+fn BcovCli__AnOptionWithoutItsValueIsNotTakenAsOne() {
+    for opt in [
+        "-o",
+        "--format",
+        "--profile",
+        "--profile-format",
+        "--profile-sort",
+        "--profile-min-self",
+        "--profile-min-calls",
+    ] {
+        let r = run(&[opt]);
+        assert_eq!(r.code, 1, "{opt}");
+        assert!(r.err.starts_with("usage: "), "{opt}: {}", r.err);
+    }
+}
+#[test]
+fn BcovCli__OnlyTheFirstPlainArgumentIsTheInput() {
+    let (src, out) = (write_script("a.scad", "cube(1);"), scratch("a.stl"));
+    let r = run(&[&src, "no_such_file.scad", "-o", &out]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, format!("Exported to {out}\n"));
+}
+#[test]
+fn BcovCli__InfoShowsEveryParameterWithItsDefault() {
+    let text = "function area(w, h=2) = w * h;\nmodule plate(w, h, t=1) cube([w, h, t]);\n";
+    let src = write_script("a.scad", text);
+    let input = ["info functions", "info modules", "quit"];
+    let r = run_with(&[&src, "-o", &scratch("a.stl"), "--debug"], &input);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains("area(w, h=2) at "), "{}", r.out);
+    assert!(r.out.contains("plate(w, h, t=1) at "), "{}", r.out);
+}
+
+// The rows of functions in a profile of a.scad, holding `code`, as name@line, with "lib" before the line for b.scad's.
+fn function_rows(code: &str, sort: &str) -> Vec<String> {
+    let (src, out, report) = (write_script("a.scad", code), scratch("a.stl"), scratch("a.csv"));
+    let r = run(&[&src, "-o", &out, "--profile", &report, "--profile-format", "csv", "--profile-sort", sort]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let rows = csv_rows(&read(&report)).into_iter().filter(|c| c[0] == "function");
+    rows.map(|c| format!("{}@{}{}", c[1], if c[3].contains("b.scad") { "lib" } else { "" }, c[4])).collect()
+}
+
+#[test]
+fn BcovCli__ProfileRowsThatTieAreOrderedByPlace() {
+    // Every site here is called once. By count they go by file, line and
+    // column, not by name; by name, two calls of `same` go by file and line.
+    write_script("b.scad", "function same(x) = x;\nfunction inner(x) = same(x);\n");
+    let code = "use <b.scad>\nfunction zz(x) = x;\nfunction yy(x) = x;\n\
+                a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n";
+    assert_eq!(function_rows(code, "calls"), ["zz@4", "yy@4", "inner@5", "same@6", "same@7", "same@lib2"]);
+    assert_eq!(function_rows(code, "name"), ["inner@5", "same@6", "same@7", "same@lib2", "yy@4", "zz@4"]);
+}
+#[test]
+fn BcovCli__ProfileTimesThatTieAreOrderedByPlace() {
+    // A function called in tail position runs in its caller's time, so zz's and
+    // yy's own is exactly 0.
+    let code = "function xx(x) = zz(x);\nfunction zz(x) = yy(x);\nfunction yy(x) = x;\ncube(xx(1));\n";
+    for sort in ["self", "cumulative"] {
+        assert_eq!(function_rows(code, sort), ["xx@4", "zz@1", "yy@2"], "{sort}");
+    }
+}
+#[test]
+fn BcovCli__ProfileRowsAtOnePlaceAreOrderedByName() {
+    // Both calls of make(1)(2) start where it does.
+    let code = "function make(a) = function(b) a + b;\ncube(make(1)(2));\n";
+    assert_eq!(function_rows(code, "calls"), ["<function literal>@2", "make@2"]);
 }
 
 // -- the program itself --
@@ -1124,6 +1185,16 @@ mod program {
         let out = p.wait_with_output().unwrap();
         assert!(out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("Exported to "));
+    }
+    #[test]
+    fn BcovCli__TheDebuggerReadsFromCinWhenItsOutputIsCaptured() {
+        let script = write_script("a.scad", CUBE);
+        let mut p = program(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(b"quit\n").unwrap();
+        let out = p.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(!out.stdout.is_empty()); // the prompt
+        assert!(!exists(&scratch("a.stl"))); // quit before anything ran
     }
     #[test]
     fn Cli__AnOffsetTellsHowLongItsPartsTake() {
@@ -1152,7 +1223,17 @@ mod program {
         p.wait().unwrap();
     }
     #[test]
-    fn Cli__ATerminalGetsLineEditing() {
+    fn BcovRepl__LineEditingReadsCommandsFromStandardInput() {
+        let script = write_script("a.scad", CUBE);
+        let mut p = program(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(b"break 2\n\ninfo breakpoints\n").unwrap();
+        let out = p.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("\nbreakpoint at a.scad:2\n"), "{said}");
+        assert!(out.status.success() && !said.contains("Exported"), "{said}"); // the end of the input quits
+    }
+    #[test]
+    fn BcovCli__TheDebuggerAtATerminalRecallsEarlierCommands() {
         let (mut ours, mut theirs) = (0, 0);
         let none = std::ptr::null_mut();
         // SAFETY: the two numbers are written by the call, and are owned by nobody else after it.
@@ -1160,7 +1241,7 @@ mod program {
             assert_eq!(libc::openpty(&mut ours, &mut theirs, none, none.cast(), none.cast()), 0);
             (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
         };
-        let script = write_script("a.scad", CUBE);
+        let script = write_script("a.scad", "cube(1);\ncube(2);\n");
         let mut c = program(&script);
         let mut p = c.stdin(theirs.try_clone().unwrap()).stdout(theirs).spawn().unwrap();
         drop(c); // and with it this process's copies of the terminal
@@ -1174,22 +1255,20 @@ mod program {
             shown = shown.split_once(text).unwrap().1.into();
         };
         // The arrow brings the last line back.
-        for keys in ["nonsense\r", "\x1b[A\r"] {
+        for keys in ["break 2\r", "\x1b[A\r"] {
             wait_for(&ours, "(scad-dbg)");
             ours.write_all(keys.as_bytes()).unwrap();
-            wait_for(&ours, "Undefined command: \"nonsense\"");
+            wait_for(&ours, "Breakpoint set at");
         }
         wait_for(&ours, "(scad-dbg)");
         ours.write_all(b"quit\r").unwrap();
         while ours.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {} // Linux ends with an error
         assert!(p.wait().unwrap().success());
+        assert!(!exists(&scratch("a.stl")));
     }
 }
 #[test]
 fn Cli__TheDebuggerWithoutVariablesOrPlaces() {
-    use openscad_rs_evaluator::debug_hooks::{DebugFrame, ErrorStop};
-    use openscad_rs_evaluator::eval_error::{CallStackFrame, FrameKind};
-
     let script = write_script("a.scad", "function f() = 1;"); // with no end of its last line
     let tree = openscad_rs_parser::get_ast_from_file(&script, false, true).unwrap();
     let call = CallStackFrame {
@@ -1231,4 +1310,227 @@ fn Cli__TheDebuggerWithoutVariablesOrPlaces() {
         generate_partial: &|| Ok(vec![]),
     });
     assert_eq!(out.take(), b"");
+}
+
+// -- the debugger's stops --
+
+/// The code of a run of main.scad under --debug, what it printed, and where it stopped: "main:2 lib:1 ".
+fn debug_session(commands: &[&str]) -> (Ran, String) {
+    let r = run_with(&[&scratch("main.scad"), "-o", &scratch("out.off"), "--debug"], commands);
+    let stops = r.out.lines().filter_map(|l| l.strip_prefix("Breakpoint hit at "));
+    let stops = stops.map(|s| s.replace(".scad", "") + " ").collect();
+    (r, stops)
+}
+fn stops_of(commands: &[&str]) -> String {
+    debug_session(commands).1
+}
+
+/// A debugger driven by hand, for what no script run by the program brings about.
+struct Hand {
+    script: String,
+    out: Rc<RefCell<Vec<u8>>>,
+    repl: DebugRepl,
+}
+impl Hand {
+    fn new(commands: &[&str]) -> Hand {
+        let script = write_script("repl.scad", "a = 1;\nb = 2;\nc = 3;\n");
+        let out = Rc::new(RefCell::new(vec![]));
+        let repl = DebugRepl::new(&script, feed_input(commands, out.clone()), out.clone());
+        Hand { script, out, repl }
+    }
+    fn stop(&mut self, line: i32, origin: &str, expr_level: bool, stack: &[CallStackFrame], frames: usize) -> DebugAction {
+        self.repl.debug_hook(&DebugStop {
+            line,
+            depth: stack.len(),
+            forced: false,
+            expr_level,
+            origin,
+            call_stack: stack,
+            frames: &|| (0..frames).map(|_| DebugFrame::default()).collect(),
+            children_positions: None,
+            generate_partial: &|| Ok(vec![]),
+            set_fast_continue: &|_, _, _| {},
+        })
+    }
+    /// At `line` of the script itself.
+    fn hook(&mut self, line: i32) -> DebugAction {
+        self.stop(line, &self.script.clone(), false, &[], 0)
+    }
+    fn text(&self) -> String {
+        String::from_utf8(self.out.borrow().clone()).unwrap()
+    }
+    fn said(&self, text: &str) -> bool {
+        self.text().contains(text)
+    }
+}
+
+// Assignments run before the statements around them, so line 4 comes first. The bodies of the
+// ifs, on lines 3 and 8, each have a marker of their own that is not a statement.
+const STEPS: &str = "function f(x) = x + 1;
+if (f(1) > 0)
+    cube(2);
+y = 3; z = 4;
+w();
+module w() {
+    if (y > 0)
+        cube(y);
+    sphere(y);
+}
+sphere(1);
+";
+
+#[test]
+fn BcovRepl__StepVisitsEveryStatementOnce() {
+    write_script("main.scad", STEPS);
+    let (r, stops) = debug_session(&["run", "step", "step", "step", "step", "step", "step", "step", "step", "step"]);
+    assert_eq!(r.code, 0);
+    assert_eq!(stops, "main:4 main:2 main:1 main:3 main:5 main:7 main:8 main:9 main:11 ");
+}
+
+#[test]
+fn BcovRepl__NextFinishAndBreakpointsPassOverABodysMarker() {
+    write_script("main.scad", STEPS);
+    assert_eq!(stops_of(&["run", "next", "next", "next", "next", "next"]), "main:4 main:2 main:3 main:5 main:11 ");
+    // One pass through line 3 is one stop there.
+    assert_eq!(stops_of(&["break 3", "run", "continue", "continue"]), "main:4 main:3 ");
+    let (r, stops) = debug_session(&["break 1", "run", "continue", "finish", "print y", "continue"]);
+    assert_eq!(stops, "main:4 main:1 main:3 ");
+    assert!(r.out.contains("Value returned is $1 = 2\n"), "{}", r.out);
+    assert!(r.out.contains("$2 = 3\n"), "{}", r.out);
+}
+
+#[test]
+fn BcovRepl__ChildStopsInTheCallerWhenTheModuleRunsNoChildren() {
+    write_script("main.scad", STEPS);
+    // From line 7, inside w(): past the rest of its body, out to the next line.
+    let (r, stops) = debug_session(&["break 7", "run", "continue", "child", "child"]);
+    assert_eq!(stops, "main:4 main:7 main:11 "); // the last child, on sphere(1), has nothing to stop at
+    assert_eq!(r.code, 0);
+}
+
+#[test]
+fn BcovRepl__StepStopsOnTheSameLineNumberOfAnotherFile() {
+    let lib = write_script("lib.scad", "module inner(s) {\n    cube(s);\n}\n");
+    write_script("main.scad", &format!("use <{lib}>\ninner(3);\n"));
+    assert_eq!(stops_of(&["run", "step", "continue"]), "main:2 lib:2 ");
+}
+
+#[test]
+fn BcovRepl__TheFirstStopIsInTheScriptAndNotInAFileItIncludes() {
+    let lib = write_script("lib.scad", "a = 1;\nb = 2;\n");
+    write_script("main.scad", &format!("include <{lib}>\nc = 3;\ncube(c);\n"));
+    assert_eq!(stops_of(&["run", "print a", "continue"]), "main:2 ");
+}
+
+#[test]
+fn BcovRepl__QQuitsBeforeTheRun() {
+    write_script("main.scad", "cube(1);\n");
+    let (r, stops) = debug_session(&["q", "run", "continue"]);
+    assert_eq!(r.code, 0);
+    assert!(!r.out.contains("Exported"));
+    assert_eq!(stops, "");
+}
+
+#[test]
+fn BcovRepl__SettingAVariableToOneCharacterThatIsNoValueGivesUndef() {
+    let mut r = Hand::new(&["set a=z", "set a=\"", "set a=", "set a=7", "continue"]);
+    let action = r.hook(1);
+    assert_eq!(r.text().matches("a will be set to undef on resume").count(), 3);
+    assert_eq!(fmt_value(&action.mods["a"]), "7");
+}
+
+#[test]
+fn BcovRepl__AFrameWithNothingInItSaysSo() {
+    // The first line is blank with no command to repeat yet: nothing but another prompt.
+    let mut r = Hand::new(&["", "info variables", "frame 3", "print a", "child"]);
+    assert!(!r.hook(1).stop);
+    assert!(r.said("(scad-dbg) (scad-dbg) No variables in current context.\n"));
+    assert!(r.said("No frame #3 (have 0..0).\n"));
+    assert!(r.said("No symbol \"a\" in current context.\n"));
+}
+
+/// A call in the first statement of `code`, which `origin` names the file of.
+fn frame(kind: FrameKind, name: &str, call: Option<(&str, &str)>) -> CallStackFrame {
+    let node = |code, origin| openscad_rs_parser::get_ast_from_string(code, false, origin).unwrap().remove(0);
+    let decl = node("function f() = 1;", "repl.scad");
+    CallStackFrame { kind, name: name.into(), call: call.map(|(code, origin)| node(code, origin)), decl, body_ctx: None }
+}
+
+#[test]
+fn BcovRepl__CodeWithNoFileNameIsTheScript() {
+    let mut r = Hand::new(&["backtrace", "frame", "up", "continue"]);
+    let call = frame(FrameKind::Module, "m", Some(("\n\n\n\n\n\nm();", "")));
+    r.repl.pause.store(true, Ordering::Relaxed);
+    r.stop(2, "", false, &[call], 2);
+    assert!(r.said("Interrupted at repl.scad:2\n"));
+    assert!(r.said("->   2\tb = 2;\n")); // and lists the script's own line
+    assert!(r.said("#0  m() at repl.scad:2\n#1  <toplevel> at ?:7\n"), "{}", r.text());
+    assert!(r.said("(scad-dbg) #1  <toplevel> at ?:7\n")); // up, to a call from code of no known file
+}
+
+#[test]
+fn BcovRepl__AFrameWhoseCallHasNoPositionIsPlacedInTheScript() {
+    // A function the host calls itself has no line that calls it.
+    let mut r = Hand::new(&["backtrace", "next", "continue"]);
+    let (script, hosted) = (r.script.clone(), [frame(FrameKind::Function, "f", None)]);
+    r.stop(2, &script, false, &hosted, 2);
+    assert!(r.said("#0  f() at repl.scad:2\n#1  <toplevel> at repl.scad:0\n"), "{}", r.text());
+    assert!(!r.said(":3\n"));
+    r.stop(3, &script, false, &hosted, 2); // `next` still works from there
+    assert!(r.said("at repl.scad:3\n"));
+}
+
+#[test]
+fn BcovRepl__NextOverChildrenDoesNotStopInTheBlockItRuns() {
+    let lib = write_script("lib.scad", "module w() {\n    children();\n    sphere(1);\n}\n");
+    write_script("main.scad", &format!("use <{lib}>\nw()\n    cube(1);\n"));
+    // children() runs line 3 of the script at the same depth, and `next` goes on to the library's.
+    assert_eq!(stops_of(&["run", "step", "next", "continue"]), "main:2 lib:2 lib:3 ");
+}
+
+#[test]
+fn BcovRepl__TheFirstStopIsNeverInsideAnExpression() {
+    let mut r = Hand::new(&["continue"]);
+    r.stop(1, &r.script.clone(), true, &[], 0);
+    assert_eq!(r.text(), "");
+    r.hook(2);
+    assert!(r.said("Breakpoint hit at repl.scad:2"));
+}
+
+#[test]
+fn BcovRepl__AfterQuitNothingPausesUntilTheNextRun() {
+    let mut r = Hand::new(&["quit", "continue"]);
+    assert!(r.hook(1).stop);
+    assert_eq!(r.repl.take_post_run_action(), PostRunAction::Quit);
+    let before = r.text();
+    assert!(r.hook(2).stop);
+    r.repl.error_break(&ErrorStop {
+        line: 2,
+        header: "ERROR: late",
+        origin: &r.script.clone(),
+        call_stack: &[],
+        frames: &Vec::new,
+        generate_partial: &|| Ok(vec![]),
+    });
+    assert_eq!(r.text(), before);
+    r.repl.prepare_for_run();
+    assert!(!r.hook(3).stop);
+    assert!(r.said("Breakpoint hit at repl.scad:3"));
+}
+
+#[test]
+fn BcovRepl__CtrlCPausesAtTheNextStatement() {
+    let mut r = Hand::new(&["continue", "continue"]);
+    r.hook(1); // the first stop
+    r.repl.pause.store(true, Ordering::Relaxed); // what the key does: see Cli__CtrlCPausesARun
+    r.hook(3);
+    assert!(r.said("Interrupted at repl.scad:3\n"));
+}
+
+#[test]
+fn BcovRepl__ABreakpointInAnImpossiblePathIsKeptAsTyped() {
+    let name = "n".repeat(5000); // longer than any filesystem allows
+    let mut r = Hand::new(&[&format!("break {name}:3"), "quit"]);
+    assert!(!r.repl.run_prompt());
+    assert!(r.said(&format!("Breakpoint set at {name}:3\n")));
 }

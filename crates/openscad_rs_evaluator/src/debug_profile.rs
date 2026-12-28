@@ -345,3 +345,35 @@ impl Evaluator {
         if action.stop { Err(EvalError::new(DEBUGGING_STOPPED)) } else { Ok(()) }
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+    use crate::evaluator::EvalOptions;
+    use crate::eval_error::FrameKind;
+
+    #[test]
+    fn BcovProfile__AHostsOwnCallsAreCountedByNameAndKind() {
+        // The calls a host brackets itself have no position, which leaves the name and the kind.
+        let ast = get_ast_from_string("function f() = 1;\nmodule f() cube(1);\na = 1;", false, "<string>").unwrap();
+        let mut ctx = EvalContext::make_root(&build_scopes(&ast));
+        let mut ev = Evaluator::new(EvalOptions { profiling: true, ..Default::default() });
+        let mut enter = |ev: &mut Evaluator, decl: usize, kind| {
+            ev.enter_user_call(&"f".into(), &ast[decl], &mut ctx, None, false, kind).unwrap()
+        };
+        let module = enter(&mut ev, 1, FrameKind::Module);
+        let function = enter(&mut ev, 0, FrameKind::Function);
+        ev.record_tail_call(&"g".into(), &ast[0], &ast[2], &mut 0).unwrap(); // one always has a call
+        ev.exit_user_call(function);
+        ev.exit_user_call(module);
+        let function = enter(&mut ev, 0, FrameKind::Function);
+        ev.exit_user_call(function);
+        let r = ev.profiler.as_mut().unwrap().result(0.0, 0.0);
+        let calls: String = r.paths.iter().map(|n| format!("{} {}:{} ", n.kind, n.name, n.call_line)).collect();
+        // The function inside the module is not the module calling itself, nor is the one after it.
+        assert_eq!(calls, " <toplevel>:0 module f:0 function f:0 function f:0 ");
+        let tail = r.call_sites.iter().find(|s| s.name == "g").expect("the tail call");
+        assert_eq!((tail.call_count, tail.call_line, tail.decl_line), (1, 3, 1));
+    }
+}

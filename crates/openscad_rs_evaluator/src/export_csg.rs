@@ -101,15 +101,20 @@ fn polyhedron_node(n: &CsgNode) -> String {
     }
     polyhedron(&verts, &tris, 1)
 }
-/// The surface of a finished solid.
+/// The surface of a finished solid. Vertices that are kept apart only for their properties are one
+/// point here.
 fn finished_solid(body: &Solid) -> String {
     let mesh = body.get_mesh_gl64(-1);
     let stride = mesh.num_prop as usize;
     let mut verts: Vec<f64> = vec![];
-    let mut index = vec![None; mesh.vert_properties.len() / stride];
+    let mut to: Vec<usize> = (0..mesh.num_vert()).collect();
+    for (from, into) in mesh.merge_from_vert.iter().zip(&mesh.merge_to_vert) {
+        to[*from as usize] = *into as usize;
+    }
+    let mut index = vec![None; to.len()];
     let mut tris = vec![];
     for &t in &mesh.tri_verts {
-        let v = t as usize;
+        let v = to[t as usize];
         tris.push(*index[v].get_or_insert_with(|| {
             verts.extend(&mesh.vert_properties[v * stride..][..3]);
             verts.len() / 3 - 1

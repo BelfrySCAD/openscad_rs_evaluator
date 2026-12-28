@@ -507,11 +507,14 @@ impl Evaluator {
         self.chunks.insert(key(decl), chunk.clone());
         chunk
     }
+    pub(crate) fn not_code(&mut self, node: &NodeRef) -> EvalError {
+        self.error("internal error: this code could not be compiled", node)
+    }
     /// Of a function literal, compiled together with the code around it.
     pub(crate) fn literal_chunk(&mut self, node: &NodeRef) -> EvalResult<Rc<CompiledChunk>> {
         match self.chunks.get(&key(node)) {
             Some(c) => Ok(c.clone()),
-            None => Err(self.error("internal error: this code could not be compiled", node)),
+            None => Err(self.not_code(node)),
         }
     }
     fn scope_of(&self, node: &Node) -> Option<ScopeId> {
@@ -804,7 +807,7 @@ impl Evaluator {
                     K::ExponentOp => x.powf(y),
                     K::BitwiseOrOp => (x as i64 | y as i64) as f64,
                     K::BitwiseAndOp => (x as i64 & y as i64) as f64,
-                    _ => {
+                    K::BitwiseShiftLeftOp | K::BitwiseShiftRightOp => {
                         let by = y as i64;
                         if !(0..64).contains(&by) {
                             self.warn(if by < 0 { "negative shift" } else { "shift too large" }, pos);
@@ -812,6 +815,7 @@ impl Evaluator {
                         }
                         (if kind == K::BitwiseShiftLeftOp { (x as i64) << by } else { x as i64 >> by }) as f64
                     }
+                    _ => panic!("{} is not a binary operator", kind.name()),
                 })
             }
             (K::AdditionOp, ..) => vec_add(a, b)?,
@@ -843,11 +847,11 @@ impl Evaluator {
             (NodeKind::UnaryMinusOp, Value::List(_)) => scale(-1.0, v)?,
             (NodeKind::UnaryMinusOp, Value::Num(n)) => Value::Num(-n),
             (NodeKind::BitwiseNotOp, Value::Num(n)) => Value::Num(!(*n as i64) as f64),
-            _ => {
-                let sign = if kind == NodeKind::UnaryMinusOp { '-' } else { '~' };
-                self.warn(&format!("undefined operation ({sign}{})", osc_type_name(v)), pos);
+            (NodeKind::UnaryMinusOp | NodeKind::BitwiseNotOp, _) => {
+                self.warn(&format!("undefined operation ({}{})", operator_symbol(kind), osc_type_name(v)), pos);
                 Value::Undef
             }
+            _ => panic!("{} is not a unary operator", kind.name()),
         })
     }
 
