@@ -7,6 +7,7 @@ use crate::test_include_cache::alone;
 use openscad_rs_evaluator::font_match::*;
 use openscad_rs_evaluator::font_provider::{FontProvider, SystemFontProvider};
 use openscad_rs_evaluator::import_dxf::load_dxf;
+use openscad_rs_evaluator::import_mesh::load_stl;
 use openscad_rs_evaluator::import_scene::{load_vrml, load_x3d};
 use openscad_rs_evaluator::import_svg::{load_svg, SvgOptions};
 use openscad_rs_evaluator::segments::Discretizer;
@@ -742,6 +743,17 @@ fn BcovImportLimit__ElementsThatDrawNothingCountToo() {
         load_svg(p, &SvgOptions { disc, ..Default::default() })
     };
     assert_eq!(load_error(load, "many.svg", text), "SVG: expands to more than 20000000 elements");
+}
+
+#[cfg(unix)]
+#[test]
+fn BcovImportLimit__AFileWithNoSizeCannotBeRead() {
+    // A pipe opens, but has no end to seek to.
+    let pipe = TempFile(temp_path("pipe"));
+    assert!(std::process::Command::new("mkfifo").arg(&pipe.0).status().unwrap().success());
+    let _held = std::fs::OpenOptions::new().read(true).write(true).open(&pipe.0).unwrap(); // or opening it to read would wait
+    assert_eq!(load_stl(&pipe.0).unwrap_err(), format!("could not read '{}'", pipe.0));
+    assert_eq!(read_stored_zip_entry(&pipe.0, "a").unwrap_err(), format!("Could not read '{}'", pipe.0));
 }
 
 #[test]

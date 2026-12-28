@@ -1,5 +1,6 @@
 //! ZIP archives: a .3mf file is one, and an .amf file may be.
 
+use crate::import_text::read_file;
 use miniz_oxide::deflate::{compress_to_vec, compress_to_vec_zlib};
 use miniz_oxide::inflate::decompress_slice_iter_to_slice;
 
@@ -225,7 +226,10 @@ fn extract(file: &[u8], path: &str, e: &CentralEntry) -> Result<Vec<u8>, String>
 }
 
 fn read_first(path: &str, wanted: impl Fn(&[u8]) -> bool, missing: &str) -> Result<Vec<u8>, String> {
-    let file = std::fs::read(path).map_err(|_| format!("Could not open '{path}' for reading"))?;
+    let file = read_file(path).map_err(|what| match what {
+        "open" => format!("Could not open '{path}' for reading"),
+        _ => format!("Could not read '{path}'"),
+    })?;
     let entries = read_directory(&file, path)?;
     let e = entries.iter().find(|e| wanted(&e.name)).ok_or_else(|| format!("'{path}': no entry {missing}"))?;
     extract(&file, path, e)
