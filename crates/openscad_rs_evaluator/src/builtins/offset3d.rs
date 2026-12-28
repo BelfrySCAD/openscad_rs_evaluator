@@ -1228,8 +1228,15 @@ pub fn offset3d(m: &Solid, d: f64, mode: Offset3DMode, segs: i32) -> Solid {
     // At the origin: far from it the library loses material.
     let b = m.bounding_box();
     let c = (b.min + b.max) / 2.0;
-    let mut mesh = mesh_of(&offset_centred(&bare(&m.translate(-c)), d, mode, segs.max(3) as usize));
-    mesh.v.iter_mut().for_each(|v| *v += c);
+    // And at a size of 1 or more, as the smallest lengths it tells apart are set against that: a power
+    // of two moves no digit. Not so large that the rounding of a place far from the origin shows (1e-16
+    // of it). A huge part is made smaller, as the squares of 1e160 are infinite.
+    let size = max_abs(&[b.max - c]).max(d.abs()).max(1e-6 * max_abs(&[c]));
+    let up = if size < 1.0 || size > 1e15 { 2f64.powi((-size.log2()).ceil().min(1000.0) as i32) } else { 1.0 };
+    let mut mesh = mesh_of(&m.translate(-c));
+    mesh.v.iter_mut().for_each(|v| *v = *v * up);
+    let mut mesh = mesh_of(&offset_centred(&from_mesh(&mesh), d * up, mode, segs.max(3) as usize));
+    mesh.v.iter_mut().for_each(|v| *v = *v / up + c);
     from_mesh(&mesh)
 }
 

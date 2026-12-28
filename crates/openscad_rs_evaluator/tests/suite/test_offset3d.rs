@@ -219,6 +219,21 @@ fn Offset3D__CavitiesInOneWallAreKept() {
 }
 
 #[test]
+fn Offset3D__APartOfAnySizeIsOffsetTheSame() {
+    // Below 1e-7 the distance was taken for nothing, whatever it is of the part, and from 1e77 the
+    // squares of lengths overflow.
+    for (s, size) in [("1e-3", 1e-3f64), ("1e-8", 1e-8), ("1e-30", 1e-30), ("1e90", 1e90)] {
+        for at in ["[0,0,0]", "[5,0,3]"] {
+            let grown = |d: &str| vol(&format!("s={s}; offset(delta={d}) translate(s*{at}) cube(4*s);"));
+            assert_near!(grown("s") / size.powi(3), 216, 1e-3);
+            assert_near!(grown("-s") / size.powi(3), 8, 1e-3);
+        }
+    }
+    // Still nothing: a billionth of the part.
+    assert_eq!(vol("offset(delta=1e-9) cube(1);"), 1.0);
+}
+
+#[test]
 fn Offset3D__FarFromTheOriginIsTheSame() {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.
