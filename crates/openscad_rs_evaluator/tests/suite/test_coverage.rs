@@ -14,7 +14,7 @@ fn cover_and_log(code: &str) -> (CoverageResult, Vec<String>) {
     e.ev.evaluate(&e.ast, &e.ctx, &Default::default(), false).unwrap_or_else(|e| panic!("{e}"));
     (e.ev.coverage_result.take().expect("coverage is on"), e.messages())
 }
-fn cover(code: &str) -> CoverageResult {
+pub fn cover(code: &str) -> CoverageResult {
     cover_and_log(code).0
 }
 fn cover_file(path: &str) -> CoverageResult {

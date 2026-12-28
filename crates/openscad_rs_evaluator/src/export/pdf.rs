@@ -387,4 +387,10 @@ mod tests {
         assert_eq!(num(100.0), "100");
         assert_eq!(num(1.0 / 3.0), "0.3333");
     }
+    #[test]
+    #[allow(non_snake_case)]
+    fn BcovColors__ExportColorsFallBackToWhite() {
+        assert_eq!(color("nosuch"), "1 1 1");
+        assert_eq!(color("#f00"), "1 0 0");
+    }
 }
