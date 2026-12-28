@@ -1081,12 +1081,6 @@ fn CliDebugRepl__BreakpointBuiltinStopsAContinue() {
 // -- small corners --
 
 #[test]
-fn Cli__ASecondFileNameIsIgnored() {
-    let (script, out) = (write_script("a.scad", CUBE), scratch("a.stl"));
-    let r = run(&[&script, "no_such_file.scad", "-o", &out]);
-    assert_eq!((r.code, exists(&out)), (0, true));
-}
-#[test]
 fn Cli__AFolderIsNoScript() {
     let folder = scratch("folder.scad");
     std::fs::create_dir_all(&folder).unwrap();
@@ -1094,11 +1088,76 @@ fn Cli__AFolderIsNoScript() {
     assert_eq!(r.code, 1);
     assert!(r.err.starts_with("ERROR: "), "{}", r.err);
 }
+
+// -- the C++ tests of test_bcov_d.cpp --
+
 #[test]
-fn Cli__TheDebuggerShowsDefaultsOfParameters() {
-    let script = write_script("a.scad", "function f(a, b=2) = a + b;\ncube(f(1));\n");
-    let r = run_with(&[&script, "-o", &scratch("a.stl"), "--debug"], &["info functions", "quit"]);
-    assert!(r.out.contains("f(a, b=2)"), "{}", r.out);
+fn BcovCli__AnOptionWithoutItsValueIsNotTakenAsOne() {
+    for opt in [
+        "-o",
+        "--format",
+        "--profile",
+        "--profile-format",
+        "--profile-sort",
+        "--profile-min-self",
+        "--profile-min-calls",
+    ] {
+        let r = run(&[opt]);
+        assert_eq!(r.code, 1, "{opt}");
+        assert!(r.err.starts_with("usage: "), "{opt}: {}", r.err);
+    }
+}
+#[test]
+fn BcovCli__OnlyTheFirstPlainArgumentIsTheInput() {
+    let (src, out) = (write_script("a.scad", "cube(1);"), scratch("a.stl"));
+    let r = run(&[&src, "no_such_file.scad", "-o", &out]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, format!("Exported to {out}\n"));
+}
+#[test]
+fn BcovCli__InfoShowsEveryParameterWithItsDefault() {
+    let text = "function area(w, h=2) = w * h;\nmodule plate(w, h, t=1) cube([w, h, t]);\n";
+    let src = write_script("a.scad", text);
+    let input = ["info functions", "info modules", "quit"];
+    let r = run_with(&[&src, "-o", &scratch("a.stl"), "--debug"], &input);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains("area(w, h=2) at "), "{}", r.out);
+    assert!(r.out.contains("plate(w, h, t=1) at "), "{}", r.out);
+}
+
+// The rows of functions in a profile of a.scad, holding `code`, as name@line, with "lib" before the line for b.scad's.
+fn function_rows(code: &str, sort: &str) -> Vec<String> {
+    let (src, out, report) = (write_script("a.scad", code), scratch("a.stl"), scratch("a.csv"));
+    let r = run(&[&src, "-o", &out, "--profile", &report, "--profile-format", "csv", "--profile-sort", sort]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let rows = csv_rows(&read(&report)).into_iter().filter(|c| c[0] == "function");
+    rows.map(|c| format!("{}@{}{}", c[1], if c[3].contains("b.scad") { "lib" } else { "" }, c[4])).collect()
+}
+
+#[test]
+fn BcovCli__ProfileRowsThatTieAreOrderedByPlace() {
+    // Every site here is called once. By count they go by file, line and
+    // column, not by name; by name, two calls of `same` go by file and line.
+    write_script("b.scad", "function same(x) = x;\nfunction inner(x) = same(x);\n");
+    let code = "use <b.scad>\nfunction zz(x) = x;\nfunction yy(x) = x;\n\
+                a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n";
+    assert_eq!(function_rows(code, "calls"), ["zz@4", "yy@4", "inner@5", "same@6", "same@7", "same@lib2"]);
+    assert_eq!(function_rows(code, "name"), ["inner@5", "same@6", "same@7", "same@lib2", "yy@4", "zz@4"]);
+}
+#[test]
+fn BcovCli__ProfileTimesThatTieAreOrderedByPlace() {
+    // A function called in tail position runs in its caller's time, so zz's and
+    // yy's own is exactly 0.
+    let code = "function xx(x) = zz(x);\nfunction zz(x) = yy(x);\nfunction yy(x) = x;\ncube(xx(1));\n";
+    for sort in ["self", "cumulative"] {
+        assert_eq!(function_rows(code, sort), ["xx@4", "zz@1", "yy@2"], "{sort}");
+    }
+}
+#[test]
+fn BcovCli__ProfileRowsAtOnePlaceAreOrderedByName() {
+    // Both calls of make(1)(2) start where it does.
+    let code = "function make(a) = function(b) a + b;\ncube(make(1)(2));\n";
+    assert_eq!(function_rows(code, "calls"), ["<function literal>@2", "make@2"]);
 }
 
 // -- the program itself --
@@ -1124,6 +1183,16 @@ mod program {
         let out = p.wait_with_output().unwrap();
         assert!(out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("Exported to "));
+    }
+    #[test]
+    fn BcovCli__TheDebuggerReadsFromCinWhenItsOutputIsCaptured() {
+        let script = write_script("a.scad", CUBE);
+        let mut p = program(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(b"quit\n").unwrap();
+        let out = p.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(!out.stdout.is_empty()); // the prompt
+        assert!(!exists(&scratch("a.stl"))); // quit before anything ran
     }
     #[test]
     fn Cli__AnOffsetTellsHowLongItsPartsTake() {
@@ -1152,7 +1221,7 @@ mod program {
         p.wait().unwrap();
     }
     #[test]
-    fn Cli__ATerminalGetsLineEditing() {
+    fn BcovCli__TheDebuggerAtATerminalRecallsEarlierCommands() {
         let (mut ours, mut theirs) = (0, 0);
         let none = std::ptr::null_mut();
         // SAFETY: the two numbers are written by the call, and are owned by nobody else after it.
@@ -1160,7 +1229,7 @@ mod program {
             assert_eq!(libc::openpty(&mut ours, &mut theirs, none, none.cast(), none.cast()), 0);
             (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
         };
-        let script = write_script("a.scad", CUBE);
+        let script = write_script("a.scad", "cube(1);\ncube(2);\n");
         let mut c = program(&script);
         let mut p = c.stdin(theirs.try_clone().unwrap()).stdout(theirs).spawn().unwrap();
         drop(c); // and with it this process's copies of the terminal
@@ -1174,15 +1243,16 @@ mod program {
             shown = shown.split_once(text).unwrap().1.into();
         };
         // The arrow brings the last line back.
-        for keys in ["nonsense\r", "\x1b[A\r"] {
+        for keys in ["break 2\r", "\x1b[A\r"] {
             wait_for(&ours, "(scad-dbg)");
             ours.write_all(keys.as_bytes()).unwrap();
-            wait_for(&ours, "Undefined command: \"nonsense\"");
+            wait_for(&ours, "Breakpoint set at");
         }
         wait_for(&ours, "(scad-dbg)");
         ours.write_all(b"quit\r").unwrap();
         while ours.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {} // Linux ends with an error
         assert!(p.wait().unwrap().success());
+        assert!(!exists(&scratch("a.stl")));
     }
 }
 #[test]

@@ -386,30 +386,46 @@ fn DynViews__ValueAndExplicitFlagShareOneTrail() {
     assert_eq!(dyn_.explicit_names(), ["$fn"]);
 }
 
-/// A lookup jumps over levels; on random trees it finds what a walk through all of them finds.
+// lookup() skips up the chain of levels; it must find what a walk through every
+// parent finds, on chains of any shape, with levels closing in any order.
 #[test]
-fn ScopeTrailStorage__LookupFindsTheNearestBindingOnTheChain() {
+fn IndexedScopeTrailStorage__LookupFindsTheNearestBindingOnTheChain() {
     let mut storage = ScopeTrailStorage::new();
-    let mut parents = vec![0];
-    let mut bound = vec![false];
+    let mut open: Vec<Vec<i32>> = vec![]; // each a level, then its parents
+    let mut bound = std::collections::BTreeSet::new(); // levels that bind $x, to their own number
     let mut seed: u32 = 1;
-    let mut next = |n: usize| {
+    let mut rnd = |n: usize| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 16) as usize % n
+        (seed >> 8) as usize % n
     };
-    for level in 1..=2000 {
-        // Mostly one long chain, with branches.
-        let parent = if next(10) == 0 { next(level) } else { level - 1 };
-        assert_eq!(storage.open_level(parent as i32), level as i32);
-        parents.push(parent);
-        bound.push(next(50) == 0);
-        if bound[level] {
-            let _ = storage.set("x", level, level as i32);
+    for step in 0..3000 {
+        // Mostly deeper from the newest; sometimes off an older level, or isolated.
+        if open.len() < 400 && rnd(3) > 0 {
+            let from = if rnd(6) > 0 { open.len() } else { rnd(open.len() + 1) };
+            let mut chain = if from > 0 { open[from - 1].clone() } else { vec![] };
+            let level = storage.open_level(chain.first().copied().unwrap_or(0));
+            chain.insert(0, level);
+            open.push(chain);
+            if rnd(12) == 0 {
+                let _ = storage.set("$x", level, level);
+                bound.insert(level);
+            }
+        } else if !open.is_empty() {
+            let at = if rnd(4) > 0 { open.len() - 1 } else { rnd(open.len()) };
+            let level = open[at][0];
+            // A level goes only once nothing reads through it.
+            if open.iter().any(|chain| chain[1..].contains(&level)) {
+                continue;
+            }
+            storage.pop_level(level);
+            bound.remove(&level);
+            open.remove(at);
         }
-        let mut at = level;
-        while at > 0 && !bound[at] {
-            at = parents[at];
+        if open.is_empty() {
+            continue;
         }
-        assert_eq!(storage.lookup("x", level as i32).copied(), (at > 0).then_some(at), "{level}");
+        let from = &open[rnd(open.len())];
+        let want = from.iter().find(|l| bound.contains(l));
+        assert_eq!(storage.lookup("$x", from[0]), want, "{step}");
     }
 }
