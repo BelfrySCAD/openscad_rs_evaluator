@@ -255,10 +255,7 @@ fn resolve_use_graph(
                 Ok(Some(j)) => j,
                 Ok(None) => continue, // OpenSCAD says nothing of a missing file
                 Err(e) => {
-                    let text = e.to_string();
-                    if !text.contains("not found") && !text.contains("No such file") {
-                        log(&format!("use error: {text}"));
-                    }
+                    log(&format!("use error: {e}"));
                     continue;
                 }
             };
