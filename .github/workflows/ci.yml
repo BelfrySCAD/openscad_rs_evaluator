@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -14,6 +15,7 @@ jobs:
       # A release PR changes only the version, which no test can see.
       - name: Is this only a version bump?
         id: gate
+        if: github.event_name == 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,7 +33,7 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
       - name: Test
         if: steps.gate.outputs.skip != 'true'
-        run: cargo test --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
+        run: cargo test --no-fail-fast --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
 
   wasm:
     runs-on: ubuntu-latest
