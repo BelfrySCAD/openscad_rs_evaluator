@@ -415,6 +415,15 @@ fn Echo__FormatsEveryKindOfExpressionInAFunctionLiteral() {
          "ECHO: function(x) [each (x), for(i = x) (each (i))]"),
         ("echo(function(x) [for (i = [0 : x]) let(j = i * i) j]);",
          "ECHO: function(x) [for(i = [0 : x]) (let(j = (i * i)) j)]"),
+        // A let is wrapped around a clause, not around a plain value.
+        ("echo(function(x) [for (i = [0:x]) let(a = i) if (a > 0) a]);",
+         "ECHO: function(x) [for(i = [0 : x]) (let(a = i) (if((a > 0)) (a)))]"),
+        ("echo(function(x) [let(a = 1) let(b = 2) each a]);",
+         "ECHO: function(x) [let(a = 1) (let(b = 2) (each (a)))]"),
+        ("echo(function(x) [for (i = 0; i < x; i = i + 1) let(a = i) for (j = a) j]);",
+         "ECHO: function(x) [for(i = 0;(i < x);i = (i + 1)) let(a = i) (for(j = a) (j))]"),
+        ("echo(function(x) [let(a = 1) let(b = 2) a]);",
+         "ECHO: function(x) [let(a = 1) let(b = 2) a]"),
         ("echo(function(x) /* note */ x);",
          "ECHO: function(x) x"),
     ];

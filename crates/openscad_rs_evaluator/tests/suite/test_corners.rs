@@ -156,7 +156,7 @@ fn Corners__CallingWhatIsNoFunctionSaysWhatItIs() {
 fn Corners__AFunctionPrintsItsDefaultsAndItsLists() {
     assert_eq!(
         says("echo(function(a=1,b) a); echo(function() [let(c=2) for(i=[1]) c]);"),
-        ["ECHO: function(a = 1, b) a", "ECHO: function() [let(c = 2) for(i = [1]) (c)]"]
+        ["ECHO: function(a = 1, b) a", "ECHO: function() [let(c = 2) (for(i = [1]) (c))]"]
     );
 }
 #[test]
