@@ -5,7 +5,7 @@ use openscad_rs_evaluator::manifold_cache::cache_key;
 use std::collections::BTreeSet;
 
 /// A builtin's node.
-fn node<const N: usize>(kind: &'static str, params: [(&'static str, Value); N], children: Vec<CsgRef>) -> CsgRef {
+pub fn node<const N: usize>(kind: &'static str, params: [(&'static str, Value); N], children: Vec<CsgRef>) -> CsgRef {
     let mut n = CsgNode::new(params.into_iter().collect(), children);
     n.kind = kind;
     Rc::new(n)
