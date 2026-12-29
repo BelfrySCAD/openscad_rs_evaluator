@@ -90,63 +90,9 @@ fn ear_clip(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     emit_fan(out, &rest);
 }
 
-/// The triangles that fill the outline `face`. `None` when they do not use each of its edges, so
-/// that the solid would have a hole.
-fn fill_face(points: &[[f32; 3]], face: &[usize]) -> Option<Vec<[usize; 3]>> {
-    let mut edges: HashMap<(usize, usize), i32> = HashMap::new();
-    for (i, v) in face.iter().enumerate() {
-        *edges.entry((*v, face[(i + 1) % face.len()])).or_default() += 1;
-    }
-    let mut tris = tessellate(points)?;
-    for tri in &mut tris {
-        *tri = tri.map(|i| face[i]);
-        let sides = |[a, b, c]: [usize; 3]| [(a, b), (b, c), (c, a)];
-        // The first side that is on the outline says which way round it goes.
-        let mut reverse = false;
-        for (a, b) in sides(*tri) {
-            if edges.contains_key(&(a, b)) {
-                reverse = false;
-                break;
-            }
-            reverse |= edges.contains_key(&(b, a));
-        }
-        if reverse {
-            tri.swap(1, 2);
-        }
-        for side in sides(*tri) {
-            if let Some(count) = edges.get_mut(&side) {
-                *count -= 1;
-                if *count == 0 {
-                    edges.remove(&side);
-                }
-            }
-        }
-    }
-    edges.is_empty().then_some(tris)
-}
+/// CLEAN-ROOM: to be written from the behaviour specification.
 fn triangulate_face(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
-    if let [a, b, c] = *face {
-        return emit(out, [a, b, c]);
-    }
-    // The tessellator multiplies coordinates in single precision and never ends on an infinity: a face
-    // that large is given to it smaller, by a power of two.
-    let largest = face.iter().flat_map(|i| verts[*i]).fold(0.0, |m: f64, c| m.max(c.abs()));
-    let by = if largest > 1e15 { 0.5f64.powi(largest.log2() as i32) } else { 1.0 };
-    // Points that are equal in single precision are one.
-    let single = |i: usize| verts[i].map(|c| (c * by) as f32);
-    let mut face = face.to_vec();
-    face.dedup_by(|b, a| single(*a) == single(*b));
-    while face.len() > 1 && single(face[0]) == single(face[face.len() - 1]) {
-        face.pop();
-    }
-    if face.len() <= 3 {
-        return emit_fan(out, &face);
-    }
-    let points: Vec<[f32; 3]> = face.iter().map(|i| single(*i)).collect();
-    match fill_face(&points, &face) {
-        Some(tris) => tris.into_iter().for_each(|t| emit(out, t)),
-        None => ear_clip(verts, &face, out),
-    }
+    ear_clip(verts, face, out);
 }
 
 fn read_input(

@@ -237,67 +237,12 @@ enum Order {
     Le,
     Ge,
 }
-impl Order {
-    fn holds<T: PartialOrd + ?Sized>(self, x: &T, y: &T) -> bool {
-        match self {
-            Order::Lt => x < y,
-            Order::Gt => x > y,
-            Order::Le => x <= y,
-            Order::Ge => x >= y,
-        }
-    }
-    fn symbol(self) -> &'static str {
-        match self {
-            Order::Lt => "<",
-            Order::Gt => ">",
-            Order::Le => "<=",
-            Order::Ge => ">=",
-        }
-    }
-}
 /// The inner error is the warning for two values that have no order.
 type Ordered = EvalResult<Result<bool, String>>;
 
-fn list_less(a: &List, b: &List, depth: usize) -> Ordered {
-    let depth = depth + 1;
-    check_value_depth(depth)?;
-    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-        if let (Value::Num(x), Value::Num(y)) = (x, y) {
-            if x < y {
-                return Ok(Ok(true));
-            }
-            if y < x {
-                return Ok(Ok(false));
-            }
-            continue;
-        }
-        match compare(Order::Lt, x, y, depth)? {
-            Err(e) => return Ok(Err(format!("{e}\n\tin vector comparison at index {i}"))),
-            Ok(true) => return Ok(Ok(true)),
-            Ok(false) => {}
-        }
-        if compare(Order::Lt, y, x, depth)? == Ok(true) {
-            return Ok(Ok(false));
-        }
-    }
-    Ok(Ok(a.len() < b.len()))
-}
-fn compare(op: Order, a: &Value, b: &Value, depth: usize) -> Ordered {
-    let types = || format!("({} {} {})", osc_type_name(a), op.symbol(), osc_type_name(b));
-    Ok(Ok(match (a, b) {
-        (Value::Num(x), Value::Num(y)) => op.holds(x, y),
-        (Value::Bool(x), Value::Bool(y)) => op.holds(x, y),
-        (Value::Str(x), Value::Str(y)) => op.holds::<str>(x, y),
-        (Value::List(x), Value::List(y)) => {
-            let swap = matches!(op, Order::Gt | Order::Le);
-            let less = if swap { list_less(y, x, depth)? } else { list_less(x, y, depth)? };
-            return Ok(less.map(|l| l == matches!(op, Order::Lt | Order::Gt)));
-        }
-        _ if std::mem::discriminant(a) != std::mem::discriminant(b) => {
-            return Ok(Err(format!("undefined operation {}", types())))
-        }
-        _ => return Ok(Err(format!("operation undefined {}", types()))),
-    }))
+/// CLEAN-ROOM: to be written from the behaviour specification.
+fn compare(_: Order, _: &Value, _: &Value, _: usize) -> Ordered {
+    Ok(Err("not written yet".into()))
 }
 
 impl Evaluator {

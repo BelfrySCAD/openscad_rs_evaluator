@@ -896,7 +896,7 @@ fn ExportPdf__PaperSizeAndOrientation() {
 #[test]
 fn ExportPdf__DrawsTheRulerAndItsCaptionByDefault() {
     let pdf = pdf_of("square([70,25]);", "ruler.pdf");
-    assert!(pdf.content.contains("Scale is to calibrate actual printed dimension"));
+    assert!(pdf.content.contains("To check the scale of a print, measure 100 mm along this ruler"));
     // Labels every 20mm, both signs -- the ruler is model space projected
     // across the whole sheet, not a scale bar under the drawing.
     assert!(pdf.content.contains("(0) Tj"));
@@ -925,7 +925,7 @@ fn ExportPdf__TheZeroTickSitsOnTheModelOrigin() {
 fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
     let opts = ExportPdfOptions { show_scale: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "noscale.pdf", &opts);
-    assert!(!pdf.content.contains("Scale is to calibrate"));
+    assert!(!pdf.content.contains("To check the scale"));
     assert!(!pdf.content.contains(" Tj"));
 }
 
@@ -933,7 +933,7 @@ fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
 fn ExportPdf__TheCaptionCanBeDroppedWithoutDroppingTheRuler() {
     let opts = ExportPdfOptions { show_scale_msg: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "nomsg.pdf", &opts);
-    assert!(!pdf.content.contains("Scale is to calibrate"));
+    assert!(!pdf.content.contains("To check the scale"));
     assert!(pdf.content.contains("(20) Tj"));
 }
 

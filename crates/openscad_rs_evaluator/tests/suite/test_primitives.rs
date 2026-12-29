@@ -309,9 +309,8 @@ fn Polyhedron__ClosedButUglyMeshesStillBuildSolids() {
 // old drop-it behaviour -- but now says so instead of vanishing mutely.
 // BelfrySCAD #1127: the skin() of a dovetail whose two 12-point end caps
 // are not flat. How a face that is not flat folds is a choice; the
-// best-shaped-ear rule folded the far cap across its middle where
-// OpenSCAD's libtess2 runs it along an edge, and came out 0.007 larger.
-// Faces now go through libtess2 as OpenSCAD's do. 6.79212 is OpenSCAD
+// first rule here folded the far cap across its middle where OpenSCAD
+// runs it along an edge, and came out 0.007 larger. 6.79212 is OpenSCAD
 // 2026.02's volume for exactly this polyhedron.
 #[test]
 fn Polyhedron__FaceThatIsNotFlatFoldsAsOpenScadFoldsIt() {
@@ -363,8 +362,7 @@ fn Polyhedron__PointsThatAreNotAListWarnAsOpenScadDoes() {
 #[test]
 fn Polyhedron__FaceWithARepeatedPointIsTheTriangleItReducesTo() {
     // [0,1,2,2] repeats a point, and [0,2,4,3] has point 4 at point 3's
-    // position: each is a triangle once the repeat is dropped, as OpenSCAD's
-    // tessellate_faces drops it. The tetrahedron comes out whole.
+    // position: each is a triangle once the repeat is dropped. The tetrahedron comes out whole.
     let e = eval_src("polyhedron(points=[[0,0,0],[10,0,0],[0,10,0],[0,0,10],[0,0,10]], faces=[[0,1,2,2],[0,3,1],[0,2,4,3],[1,3,2]]);");
     let log = e.messages();
     assert!(log.is_empty());
