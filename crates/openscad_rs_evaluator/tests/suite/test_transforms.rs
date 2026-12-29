@@ -1,4 +1,5 @@
 use crate::common::*;
+use openscad_rs_evaluator::css_colors::parse_color;
 
 // -- rotate ---------------------------------------------------------------
 
@@ -437,6 +438,52 @@ fn Color__OutOfRangeComponentsAndAlphaWarn() {
     assert_eq!(r.messages().len(), 2);
     assert!(r.messages()[0].contains("color() expects numbers between 0.0 and 1.0. Value of 2.0 is out of range"));
     assert!(r.messages()[1].contains("color() expects alpha between 0.0 and 1.0. Value of -1.0 is out of range"));
+}
+
+#[test]
+fn Color__CssNamesAreSinglePrecisionAndTheRestDouble() {
+    assert_eq!(parse_color("LightGoldenRodYellow").unwrap()[0], 0.9803921580314636);
+    assert_eq!(parse_color("#fafad2").unwrap()[0], 250.0 / 255.0);
+    assert_eq!(parse_color("rebeccapurple").unwrap()[0], 0x66 as f64 / 255.0);
+    assert_eq!(parse_color("xkcd:light blue").unwrap()[1], 0xd0 as f64 / 255.0);
+    assert_eq!(parse_color("darkslategrey"), parse_color("darkslategray"));
+}
+
+#[test]
+fn Color__WhatOnlyLooksLikeAColorIsNone() {
+    for text in [
+        "", " red", "red ", "fff", "#", "#12", "#12345", "#1234567", "#123456789", "#12g", "#fff ", "#+12", "puke",
+        "xkcd:", "xkcd:#fff", "xkcd:transparent", "#é1", "xkcdé",
+    ] {
+        assert_eq!(parse_color(text), None, "{text}");
+    }
+}
+
+#[test]
+fn Color__WhatIsNotANumberInAListIsZero() {
+    expect_color(&eval_src("color([true, \"a\", undef]) cube(1);"), [0.0, 0.0, 0.0, 1.0]);
+    expect_color(&eval_src("color([1, [1], 0, 0.5, 0.7]) cube(1);"), [1.0, 0.0, 0.0, 0.5]);
+    expect_color(&eval_src("color([]) cube(1);"), [1.0; 4]);
+}
+
+#[test]
+fn Color__AWarningRoundsTheSinglePrecisionValue() {
+    let r = eval_src("color([1.05, 2.35, -7.77], 1.04) cube(1);");
+    assert_eq!(r.messages().len(), 4);
+    for (message, shown) in r.messages().iter().zip(["1.0", "2.3", "-7.8", "1.0"]) {
+        assert!(message.contains(&format!("Value of {shown} is out of range")), "{message}");
+    }
+    expect_color(&r, [1.05, 2.35, -7.77, 1.04]); // used as it is
+}
+
+#[test]
+fn Color__AlphaIsCheckedWithoutAColorToo() {
+    let r = eval_src("color(\"nosuch\", 2) cube(1);");
+    assert_eq!(r.messages().len(), 2);
+    assert!(r.messages()[0].contains("Unable to parse color \"nosuch\""));
+    assert!(r.messages()[1].contains("Value of 2.0 is out of range"));
+    assert!(r.bodies[0].color.is_none());
+    assert!(eval_src("color(\"red\", 0/0) cube(1);").messages().is_empty());
 }
 
 #[test]

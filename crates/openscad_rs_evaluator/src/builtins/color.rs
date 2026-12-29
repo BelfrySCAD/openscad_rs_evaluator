@@ -2,12 +2,41 @@
 
 use super::prelude::*;
 use super::WrapParams;
+use crate::css_colors::parse_color;
 use std::sync::Arc;
 
+fn check_range(ev: &mut Evaluator, call: &Call, what: &str, v: f64) {
+    if v < 0.0 || v > 1.0 {
+        let text = format!("color() expects {what} between 0.0 and 1.0. Value of {:.1} is out of range", v as f32);
+        ev.warn(&text, Some(call.position()));
+    }
+}
 pub fn color_params(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalResult<WrapParams> {
     let (args, inner) = resolve_call_args(ev, call, ctx)?;
-    let _ = args;
-    let rgba = None; // CLEAN-ROOM: to be written from the behaviour specification.
+    let mut rgba = match args.get(0, "c") {
+        Value::List(list) => {
+            let mut rgba = [1.0; 4];
+            for (channel, v) in rgba.iter_mut().zip(list.iter()) {
+                *channel = v.as_num().unwrap_or(0.0);
+                check_range(ev, call, "numbers", *channel);
+            }
+            Some(rgba)
+        }
+        Value::Str(name) => {
+            let rgba = parse_color(&name);
+            if rgba.is_none() {
+                ev.warn(&format!("Unable to parse color \"{name}\""), Some(call.position()));
+            }
+            rgba
+        }
+        _ => None,
+    };
+    if let Some(alpha) = args.get(1, "alpha").as_num() {
+        if let Some(rgba) = &mut rgba {
+            rgba[3] = alpha;
+        }
+        check_range(ev, call, "alpha", alpha);
+    }
     let inner = inner.child_ctx(CtxOverrides { color: rgba, ..Default::default() });
     Ok((CsgParams::from([("rgba", color_to_value(&rgba))]), inner))
 }
