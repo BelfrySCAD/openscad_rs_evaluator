@@ -39,14 +39,12 @@ pub fn split_by_role(bodies: Vec<ColoredBody>) -> RoleSplit {
 
 /// The flat shapes as one; `None` when there is none.
 pub fn to_section(bodies: &[ColoredBody]) -> Option<Section> {
-    let mut all = bodies.iter().filter(|b| !b.is_modifier_ghost()).filter_map(|b| b.section.as_ref());
-    let first = all.next()?.clone();
-    let mut united = false;
-    let sum = all.fold(first, |a, b| {
-        united = true;
-        a.plus(b)
-    });
-    Some(if united { close_hairlines(&sum) } else { sum })
+    let all: Vec<Section> = bodies.iter().filter(|b| !b.is_modifier_ghost()).filter_map(|b| b.section.clone()).collect();
+    match &all[..] {
+        [] => None,
+        [one] => Some(one.clone()),
+        _ => Some(close_hairlines(&Section::batch(&all))),
+    }
 }
 /// Closes the gaps that rounding leaves between shapes that share an edge.
 pub fn close_hairlines(s: &Section) -> Section {
@@ -157,11 +155,39 @@ struct Part2d {
     color: Option<Rgba>,
     section: Section,
 }
-fn add_part(parts: &mut Vec<Part2d>, color: Option<Rgba>, section: Section) {
-    match parts.iter_mut().find(|p| p.color == color) {
-        Some(p) => p.section = p.section.plus(&section),
-        None => parts.push(Part2d { color, section }),
+/// The flat shapes of one colour as one part, each colour where it first came.
+fn parts_of(sections: Vec<(Option<Rgba>, Section)>) -> Vec<Part2d> {
+    let mut groups: Vec<(Option<Rgba>, Vec<Section>)> = vec![];
+    for (color, s) in sections {
+        match groups.iter_mut().find(|g| g.0 == color) {
+            Some(g) => g.1.push(s),
+            None => groups.push((color, vec![s])),
+        }
     }
+    groups.into_iter().map(|(color, all)| Part2d { color, section: Section::batch(&all) }).collect()
+}
+/// All that the parts cover, whatever their colours.
+fn covered_by(parts: &[Part2d]) -> Section {
+    Section::batch(&parts.iter().map(|p| p.section.clone()).collect::<Vec<_>>())
+}
+/// Adds `pending`, flat operands of a union, to `res`. What comes later covers what is there.
+fn add_pending(res: &mut Option<Vec<Part2d>>, pending: &mut Vec<(Option<Rgba>, Section)>) {
+    if pending.is_empty() {
+        return;
+    }
+    let added = parts_of(std::mem::take(pending));
+    let covered = covered_by(&added);
+    let res = res.get_or_insert_default();
+    for p in res.iter_mut() {
+        p.section = p.section.minus(&covered);
+    }
+    for new in added {
+        match res.iter_mut().find(|p| p.color == new.color) {
+            Some(p) => p.section = p.section.plus(&new.section),
+            None => res.push(new),
+        }
+    }
+    res.retain(|p| !p.section.is_empty());
 }
 
 pub fn generate_csg(
@@ -182,6 +208,9 @@ pub fn generate_csg(
     let mut others = RoleSplit::default();
     let mut res3d: Option<ColoredBody> = None;
     let mut res2d: Option<Vec<Part2d>> = None;
+    // Flat operands of a union that are not in `res2d` yet. Statements in a row that are all of one
+    // colour go in together, in one pass: one by one, each went over all that was there already.
+    let mut pending2d: Vec<(Option<Rgba>, Section)> = vec![];
     let mut first_color: Option<Option<Rgba>> = None;
     let mut mixed_colors = false;
     let own_colors = ev.keep_minuend_color && !ev.measuring();
@@ -281,18 +310,20 @@ pub fn generate_csg(
                 }
             }
         }
-        if !sections.is_empty() {
-            let mut parts = vec![];
-            sections.into_iter().for_each(|(color, s)| add_part(&mut parts, color, s));
-            let covered = parts.iter().fold(Section::default(), |a, p| a.plus(&p.section));
+        if !sections.is_empty() && op == OpType::Add {
+            let color = sections[0].0;
+            if pending2d.iter().chain(&sections).any(|s| s.0 != color) {
+                add_pending(&mut res2d, &mut pending2d);
+            }
+            pending2d.append(&mut sections);
+        } else if !sections.is_empty() {
+            let parts = parts_of(sections);
+            let covered = covered_by(&parts);
             let res = match &mut res2d {
                 None => res2d.insert(parts),
                 Some(res) => {
                     for p in res.iter_mut() {
                         p.section = if op == OpType::Intersect { p.section.meet(&covered) } else { p.section.minus(&covered) };
-                    }
-                    if op == OpType::Add {
-                        parts.into_iter().for_each(|p| add_part(res, p.color, p.section));
                     }
                     res
                 }
@@ -300,6 +331,8 @@ pub fn generate_csg(
             res.retain(|p| !p.section.is_empty());
         }
     }
+
+    add_pending(&mut res2d, &mut pending2d);
 
     let mut result = vec![];
     if let Some(mut r) = res3d {

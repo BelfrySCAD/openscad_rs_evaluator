@@ -29,9 +29,7 @@ pub fn combine_bodies(bodies: &[ColoredBody]) -> ColoredBody {
         return ColoredBody { color: first.color, known_empty, ..ColoredBody::solid(merged) };
     }
     let sections: Vec<Section> = bodies.iter().filter_map(|b| b.section.clone()).collect();
-    let (first, rest) = sections.split_first().expect("a body is a solid or a flat shape");
-    let merged = rest.iter().fold(first.clone(), |a, b| a.plus(b));
-    ColoredBody { color: bodies[0].color, ..ColoredBody::flat(merged) }
+    ColoredBody { color: bodies[0].color, ..ColoredBody::flat(Section::batch(&sections)) }
 }
 
 pub fn generate_intersection_for(
