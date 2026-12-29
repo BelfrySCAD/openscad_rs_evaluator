@@ -2,7 +2,6 @@
 
 mod profile_report;
 
-use openscad_rs_evaluator::colored_body::to_renderable_bodies;
 use openscad_rs_evaluator::debug_hooks::{DebugHooks, PostRunAction, DEBUGGING_STOPPED};
 use openscad_rs_evaluator::debug_repl::{DebugRepl, DeclInfo, Input, Output};
 use openscad_rs_evaluator::eval_context::EvalContext;
@@ -242,7 +241,8 @@ fn run(args: &Args, input: Input, out: Output, err: &mut dyn Write) -> Result<()
         ev.set_used_file_globals(used.used_file_globals.clone());
         let ctx = EvalContext::make_root(&used.root_scope);
         let bodies = match ev.evaluate(&used.processed_nodes, &ctx, &Default::default(), true) {
-            Ok(bodies) => to_renderable_bodies(&bodies, 1.0),
+            // As they are: the slabs of `to_renderable_bodies` are for a screen, and no file has them.
+            Ok(bodies) => bodies,
             Err(e) => {
                 let e = e.to_string();
                 if let Some(repl) = repl.as_ref().filter(|_| e == DEBUGGING_STOPPED) {
