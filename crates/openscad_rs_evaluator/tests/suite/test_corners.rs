@@ -912,3 +912,13 @@ fn Corners__SolidsThatShareAVertexAreTakenApart() {
         assert!(!mesh.is_manifold() && !mesh.is_2_manifold());
     }
 }
+
+#[test]
+fn Corners__AreasThatAreNotNumbersDoNotStopTheSort() {
+    // Squared, these coordinates overflow, and the area of some of the triangles is NaN.
+    eval_src(
+        "p=[[0,2],[1,3],[2,4],[2,3],[1,4],[1,0],[2,0]]; n=len(p);
+         polyhedron(pow(2,900)*[for(z=[0,20]) for(q=p) [q.x,q.y,z]],
+             [[for(i=[0:n-1]) i], [for(i=[n-1:-1:0]) n+i], for(i=[0:n-1]) [i,n+i,n+(i+1)%n,(i+1)%n]]);",
+    );
+}

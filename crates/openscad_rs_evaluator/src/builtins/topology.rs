@@ -74,6 +74,10 @@ pub fn generate_hull(
         if let Some(body) = hull.body.as_mut().filter(|b| b.volume().is_nan() || b.volume() <= 0.0) {
             *body = Solid::default();
         }
+        // Points in one line leave a contour of two points or none.
+        if let Some(section) = hull.section.as_mut().filter(|s| s.area().is_nan() || s.area() <= 0.0) {
+            *section = Section::default();
+        }
     }
     if !loose.is_empty() {
         split.display_only.clear();
