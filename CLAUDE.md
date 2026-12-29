@@ -1,12 +1,14 @@
 # CLAUDE.md
 
-A Rust port of `openscad_cpp_evaluator` 1.76.0 (commit `97a84e3`) and `openscad_cpp_parser`
+A Rust port of `openscad_cpp_evaluator` 1.77.0 (commit `12ba52e`) and `openscad_cpp_parser`
 (commit `207b98e`). `README.md` has the layout and the commands.
 
 ## Rules
 
 - The C++ version is the reference. Its `CLAUDE.md` explains why each behaviour is as it is; this
   file does not repeat it. When the two differ, the Rust one is wrong, except where listed below.
+- The version number is the C++ one it matches, as scripts read it from `$_BELFRYSCAD`: `Cargo.toml`,
+  `pyproject.toml`, `Cargo.lock` and the first line of this file.
 - Every C++ test has a Rust test of the same name: `TEST(Suite, Name)` is `Suite__Name` in the file
   of the same name in `tests/suite/`. Never loosen one to make it pass.
 - Tests that are only in Rust are `Corners__*`, `Cli__*`, `OddFonts__*` and the ones inside `src/`. What
@@ -75,3 +77,4 @@ A Rust port of `openscad_cpp_evaluator` 1.76.0 (commit `97a84e3`) and `openscad_
   - A debugger's frame has a declaration: `BcovRepl__AFrameWithNoDeclarationHasNoCallerToReturnTo`.
   - No such resolver, no such pool: `BcovApi__TheChildrenResolverDrawsWhatWasForwarded`,
     `ViewBlockPool__RecyclesOnlyItsOwnSizeUpToTheCap`.
+  - No `cssColor()`, which falls back to white: `BcovColors__ExportColorsFallBackToWhite`.

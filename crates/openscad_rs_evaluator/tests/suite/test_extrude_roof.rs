@@ -25,6 +25,31 @@ fn Hull__TwoDCirclesHullToACrossSection() {
 }
 
 #[test]
+fn Hull__TwoDPointsInALineHullToNothing() {
+    for flat in [
+        "polygon([[0,0],[5,7],[10,14]]);",
+        "polygon([[1,1],[1,1],[1,1]]);",
+        "square(0);",
+        "{ polygon([[0,0],[1,1],[2,2]]); polygon([[3,3],[4,4],[5,5]]); }",
+    ] {
+        let e = eval_src(&format!("square(5); hull() {flat}"));
+        let mut area = 0.0;
+        for b in &e.bodies {
+            area += b.flat().area();
+            for contour in b.flat().polygons() {
+                assert!(contour.len() >= 3, "{flat}");
+            }
+        }
+        assert_near!(area, 25.0, 1e-9);
+        to_renderable_bodies(&e.bodies, 1.0);
+        eval_src(&format!("linear_extrude(1) hull() {flat}"));
+        eval_src(&format!("rotate_extrude() hull() {flat}"));
+    }
+    // A thin one is still a shape.
+    assert!(eval_src("hull() polygon([[0,0],[5,7.001],[10,14]]);").bodies[0].flat().area() > 0.0);
+}
+
+#[test]
 fn Hull__NoChildrenIsEmpty() {
     let e = eval_src("hull();");
     assert!(e.bodies.is_empty());

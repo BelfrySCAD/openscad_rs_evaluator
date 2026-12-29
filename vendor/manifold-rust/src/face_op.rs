@@ -116,11 +116,8 @@ pub fn set_normals_and_coplanar(mesh: &mut ManifoldImpl) {
         .collect();
 
     // Sort by area descending (largest triangles first → better coplanar seeds)
-    tri_priority.sort_by(|a, b| {
-        b.area2
-            .partial_cmp(&a.area2)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // An area can be NaN, where the coordinates overflow. No area is -0.0.
+    tri_priority.sort_by(|a, b| b.area2.total_cmp(&a.area2));
 
     // Flood-fill coplanar groups from each unassigned face
     let mut interior_halfedges: Vec<usize> = Vec::new();
