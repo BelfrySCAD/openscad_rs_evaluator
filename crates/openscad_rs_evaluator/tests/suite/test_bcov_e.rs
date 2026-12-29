@@ -540,8 +540,8 @@ fn BcovExport2d__AModelTooBigForThePaperSaysSo() {
     let (pdf, warnings) = exported_with(".pdf", &[flat(square(500.0, 10.0))], &Default::default());
     assert_eq!(
         warnings,
-        ["geometry is larger than the printable area of the selected paper size; \
-          it is drawn anyway and will run off the page."]
+        ["The model is 500 x 10 mm, larger than the printable area of 188.736 x 275.872 mm: \
+          it will run off the page. Choose a larger paper size, turn the page or scale the model down."]
     );
     assert!(pdf.starts_with(b"%PDF-1.4"));
 }
