@@ -538,6 +538,28 @@ M 18.0866,-7.3806 L 16.4645,-8.46447 L 15.3806,-10.0866 L 15,-12 L 15.3806,-13.9
     );
 }
 
+#[test]
+fn ExportSvg__APathBreaksAfterEverySixthPoint() {
+    let twelve = svg_of("circle(5, $fn=12);", "twelve.svg");
+    assert_eq!(count_of(&twelve, "\n L "), 1);
+    assert_eq!(count_of(&twelve, "\n z\n"), 1); // the break comes even when only the end follows
+    let thirteen = svg_of("circle(5, $fn=13);", "thirteen.svg");
+    assert_eq!(count_of(&thirteen, "\n L "), 2);
+    assert_eq!(count_of(&thirteen, "\n z\n"), 0);
+}
+
+#[test]
+fn ExportSvg__PageSizesAreWholeNumbersHoweverLarge() {
+    assert!(svg_of("square([23456788.5, 10]);", "large.svg")
+        .contains("<svg width=\"23456790mm\" height=\"12mm\" viewBox=\"-1 -11 23456790 12\""));
+}
+
+#[test]
+fn ExportSvg__AColourOptionCannotEndItsAttribute() {
+    let opts = ExportSvgOptions { stroke_color: "\"<&".into(), ..Default::default() };
+    assert!(svg_with("square(1);", "escaped.svg", &opts).contains("stroke=\"&quot;&lt;&amp;\""));
+}
+
 // -- DXF (2D) --------------------------------------------------------------
 
 fn dxf_of(code: &str, name: &str) -> String {
@@ -626,6 +648,13 @@ fn ExportDxf__NumbersIgnoreTheGlobalLocale() {
     assert!(text.contains(" 90\n1500\n"));
     assert_eq!(dxf_value_after(&text, "$EXTMAX", " 10"), "1000.5");
     assert!(!text.contains(','));
+}
+
+#[test]
+fn ExportDxf__ATiltedShapeIsSeenFromAbove() {
+    let text = dxf_of("rotate([60,0,0]) square(10);", "tilted.dxf");
+    assert_eq!(dxf_value_after(&text, "$EXTMAX", " 10"), "10");
+    assert_near!(dxf_value_after(&text, "$EXTMAX", " 20").parse::<f64>().unwrap(), 5.0, 1e-9);
 }
 
 #[test]
@@ -896,7 +925,7 @@ fn ExportPdf__PaperSizeAndOrientation() {
 #[test]
 fn ExportPdf__DrawsTheRulerAndItsCaptionByDefault() {
     let pdf = pdf_of("square([70,25]);", "ruler.pdf");
-    assert!(pdf.content.contains("Scale is to calibrate actual printed dimension"));
+    assert!(pdf.content.contains("To check the scale of a print, measure 100 mm along this ruler"));
     // Labels every 20mm, both signs -- the ruler is model space projected
     // across the whole sheet, not a scale bar under the drawing.
     assert!(pdf.content.contains("(0) Tj"));
@@ -925,7 +954,7 @@ fn ExportPdf__TheZeroTickSitsOnTheModelOrigin() {
 fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
     let opts = ExportPdfOptions { show_scale: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "noscale.pdf", &opts);
-    assert!(!pdf.content.contains("Scale is to calibrate"));
+    assert!(!pdf.content.contains("To check the scale"));
     assert!(!pdf.content.contains(" Tj"));
 }
 
@@ -933,7 +962,7 @@ fn ExportPdf__ScaleOffLeavesJustTheDrawing() {
 fn ExportPdf__TheCaptionCanBeDroppedWithoutDroppingTheRuler() {
     let opts = ExportPdfOptions { show_scale_msg: false, ..Default::default() };
     let pdf = pdf_with("square([70,25]);", "nomsg.pdf", &opts);
-    assert!(!pdf.content.contains("Scale is to calibrate"));
+    assert!(!pdf.content.contains("To check the scale"));
     assert!(pdf.content.contains("(20) Tj"));
 }
 
@@ -1002,6 +1031,56 @@ fn ExportPdf__MetadataIsOptional() {
     let without = pdf_with("square(10);", "nometa.pdf", &opts);
     assert!(!without.file.contains("/Title"));
     assert!(!without.file.contains("/Info"));
+}
+
+#[test]
+fn ExportPdf__TheRulerIsThirtyPointsFromTheEdges() {
+    let page = pdf_of("square(10, center=true);", "axes.pdf").content;
+    for line in [
+        "30 30 m 30 812 l S\n",
+        "30 30 m 565 30 l S\n",
+        // The model's origin is the page's middle: 5 mm of tick, and the labels beside it.
+        "297.5 30 m 297.5 15.8268 l S\n",
+        "30 421 m 15.8268 421 l S\n",
+        "BT /F1 6 Tf 1 0 0 1 298.5 17.8268 Tm (0) Tj ET\n",
+        "BT /F1 6 Tf 1 0 0 1 15.8268 424 Tm (0) Tj ET\n",
+        "BT /F1 5 Tf 1 0 0 1 31 31 Tm (To check",
+    ] {
+        assert!(page.contains(line), "{line} in {page}");
+    }
+    // 94 mm either way across and 137 mm up and down: 19 + 27 ticks, 9 + 13 of them with a label.
+    assert_eq!(count_of(&page, " l S\n"), 2 + 19 + 27);
+    assert_eq!(count_of(&page, " Tj"), 1 + 9 + 13);
+}
+
+#[test]
+fn ExportPdf__HeavyGridLinesPerSize() {
+    // As above, 94 mm and 137 mm on either side of the origin.
+    for (grid_size, heavy, light) in [(3.0, 21 + 31, 42 + 60), (2.5, 19 + 27, 56 + 84), (10.0, 19 + 27, 0), (25.0, 2, 16)] {
+        // The grid does not need the ruler.
+        let opts = ExportPdfOptions { stroke: false, show_grid: true, grid_size, ..drawing_only() };
+        let page = pdf_with("square(10, center=true);", "heavy.pdf", &opts).content;
+        let (mut found, mut width) = ([0, 0], "");
+        for line in page.lines() {
+            width = line.split_once(" w").map_or(width, |(w, _)| w);
+            found[usize::from(width != "0.36")] += usize::from(line.contains(" l S"));
+        }
+        assert_eq!(found, [heavy, light], "{grid_size}");
+    }
+}
+
+#[test]
+fn ExportPdf__TheFileNameIsAtTheTopAndEscaped() {
+    let opts = ExportPdfOptions { show_filename: true, design_filename: "a(1)\\é.scad".into(), ..drawing_only() };
+    let page = pdf_with("square(10);", "escaped.pdf", &opts).content;
+    assert!(page.contains("BT /F1 10 Tf 1 0 0 1 30 812 Tm (a\\(1\\)\\\\.scad) Tj ET\n"), "{page}");
+}
+
+#[test]
+fn ExportPdf__AModelFarAwayIsDrawnInTheMiddleToo() {
+    // So far out that the next multiple of 10 mm is the same number.
+    let page = pdf_of("translate([1e18,0]) square(10);", "far.pdf").content;
+    assert!(page.contains("(1000000000000000000) Tj"), "{page}");
 }
 
 #[test]

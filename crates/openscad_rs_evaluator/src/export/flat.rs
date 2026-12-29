@@ -1,6 +1,8 @@
 //! The formats for flat shapes, but for PDF: SVG and DXF.
 
+use super::mesh_formats::xml_escape;
 use super::number::{exact, g6};
+use super::pdf::num;
 use super::{top_level_dimension, NOT_2D, NO_GEOMETRY};
 use crate::colored_body::ColoredBody;
 use crate::geom::{Polygons, Vec2};
@@ -31,7 +33,8 @@ pub(super) fn collect_flat(bodies: &[ColoredBody]) -> Result<Flat, String> {
     if dimension == Some(3) || dimension.is_none() && shown().any(solid) {
         return Err(NOT_2D.into());
     }
-    let bodies: Vec<Polygons> = shown().filter_map(contours).collect();
+    let drawn = |b| contours(b).map(|c| c.into_iter().filter(|c| !c.is_empty()).collect::<Polygons>());
+    let bodies: Vec<Polygons> = shown().filter_map(drawn).filter(|b| !b.is_empty()).collect();
     let mut points = bodies.iter().flatten().flatten();
     let first = *points.next().ok_or(NO_GEOMETRY)?;
     let (min, max) = points.fold((first, first), |(min, max), p| {
@@ -61,17 +64,14 @@ impl Default for ExportSvgOptions {
     }
 }
 
-/// In millimetres, on a page that is the model's bounds rounded outward to whole ones.
+/// 1 unit is 1 mm. One path per body, with all its contours, on a page of whole millimetres.
 pub fn write_svg(path: &str, bodies: &[ColoredBody], opts: &ExportSvgOptions) -> Result<(), String> {
     let flat = collect_flat(bodies)?;
+    // SVG's y runs down the page.
     let pad = if opts.stroke { opts.stroke_width / 2.0 } else { 0.0 };
-    // The y of SVG grows downward.
-    let (left, top) = ((flat.min.x - pad).floor() as i64, (-flat.max.y - pad).floor() as i64);
-    let (right, bottom) = ((flat.max.x + pad).ceil() as i64, (-flat.min.y + pad).ceil() as i64);
-    let (width, height) = (right - left, bottom - top);
-    let stroke = if opts.stroke { &opts.stroke_color } else { "none" };
-    let fill = if opts.fill { &opts.fill_color } else { "none" };
-    let stroke_width = g6(opts.stroke_width);
+    let (left, top) = ((flat.min.x - pad).floor(), (-flat.max.y - pad).floor());
+    let (width, height) = ((flat.max.x + pad).ceil() - left, (-flat.min.y + pad).ceil() - top);
+    let (left, top, width, height) = (num(left), num(top), num(width), num(height));
     let mut out = format!(
         r#"<?xml version="1.0" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
@@ -79,120 +79,53 @@ pub fn write_svg(path: &str, bodies: &[ColoredBody], opts: &ExportSvgOptions) ->
 <title>OpenSCAD Model</title>
 "#
     );
-    for polygons in &flat.bodies {
+    let color = |on: bool, name: &str| if on { xml_escape(name) } else { "none".into() };
+    let (stroke, fill) = (color(opts.stroke, &opts.stroke_color), color(opts.fill, &opts.fill_color));
+    for body in &flat.bodies {
         out += "<path d=\"\n";
-        for contour in polygons.iter().filter(|c| !c.is_empty()) {
+        for contour in body {
             for (i, p) in contour.iter().enumerate() {
-                let step = if i == 0 { "M" } else { " L" };
-                out += &format!("{step} {},{}", g6(p.x), g6(-p.y));
+                out += &format!("{}{},{}", if i == 0 { "M " } else { " L " }, g6(p.x), g6(-p.y));
                 if i % 6 == 5 {
-                    out += "\n";
+                    out.push('\n');
                 }
             }
             out += " z\n";
         }
-        out += &format!("\" stroke=\"{stroke}\" fill=\"{fill}\" stroke-width=\"{stroke_width}\"/>\n");
+        let width = g6(opts.stroke_width);
+        out += &format!("\" stroke=\"{stroke}\" fill=\"{fill}\" stroke-width=\"{width}\"/>\n");
     }
-    out += "</svg>\n";
-    write_file(path, out.as_bytes())
+    write_file(path, (out + "</svg>\n").as_bytes())
 }
 
-/// Between the extents and the shapes: the tables that Inkscape, LibreCAD and cutters ask for.
-const DXF_TABLES: &str = "  0
-ENDSEC
-  0
-SECTION
-  2
-TABLES
-  0
-TABLE
-  2
-LTYPE
- 70
-1
-  0
-LTYPE
-  2
-CONTINUOUS
- 70
-64
-  3
-Solid line
- 72
-65
- 73
-0
- 40
-0.000000
-  0
-ENDTAB
-  0
-TABLE
-  2
-LAYER
- 70
-6
-  0
-LAYER
-  2
-0
- 70
-64
- 62
-7
-  6
-CONTINUOUS
-  0
-ENDTAB
-  0
-TABLE
-  2
-STYLE
- 70
-0
-  0
-ENDTAB
-  0
-ENDSEC
-  0
-SECTION
-  2
-BLOCKS
-  0
-ENDSEC
-  0
-SECTION
-  2
-ENTITIES
-";
-
-/// In OpenSCAD's layout, but with all digits of a coordinate: the file goes to a cutter.
+/// Each contour a closed LWPOLYLINE on layer 0, or a LINE if it has two points. Coordinates are written in
+/// full, as the file may drive a cutter.
 pub fn write_dxf(path: &str, bodies: &[ColoredBody]) -> Result<(), String> {
     let flat = collect_flat(bodies)?;
-    let point = |x_code: i32, y_code: i32, p: &Vec2| {
-        format!(" {x_code}\n{}\n {y_code}\n{}\n", exact(p.x), exact(p.y))
-    };
-    let entity = |kind: &str, class: &str| format!("  0\n{kind}\n100\nAcDbEntity\n  8\n0\n100\n{class}\n");
+    // A point is the groups 10 and 20; a line's second one 11 and 21.
+    let point = |p: &Vec2, nth: u8| format!(" 1{nth}\n{}\n 2{nth}\n{}\n", exact(p.x), exact(p.y));
     let mut out = String::from(
-        "999\nDXF from OpenSCAD\n  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1006\n  \
-         9\n$INSBASE\n 10\n0.0\n 20\n0.0\n 30\n0.0\n",
+        "999\nDXF from OpenSCAD\n  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1006\n\
+         \x20 9\n$INSBASE\n 10\n0.0\n 20\n0.0\n 30\n0.0\n",
     );
-    for (name, corner) in [("EXTMIN", flat.min), ("EXTMAX", flat.max), ("LINMIN", flat.min), ("LINMAX", flat.max)] {
-        out += &format!("  9\n${name}\n{}", point(10, 20, &corner));
+    for extent in ["$EXT", "$LIN"] {
+        out += &format!("  9\n{extent}MIN\n{}  9\n{extent}MAX\n{}", point(&flat.min, 0), point(&flat.max, 0));
     }
-    out += DXF_TABLES;
+    out += "  0\nENDSEC\n  0\nSECTION\n  2\nTABLES\n\
+            \x20 0\nTABLE\n  2\nLTYPE\n 70\n1\n\
+            \x20 0\nLTYPE\n  2\nCONTINUOUS\n 70\n64\n  3\nSolid line\n 72\n65\n 73\n0\n 40\n0.000000\n  0\nENDTAB\n\
+            \x20 0\nTABLE\n  2\nLAYER\n 70\n6\n\
+            \x20 0\nLAYER\n  2\n0\n 70\n64\n 62\n7\n  6\nCONTINUOUS\n  0\nENDTAB\n\
+            \x20 0\nTABLE\n  2\nSTYLE\n 70\n0\n  0\nENDTAB\n  0\nENDSEC\n\
+            \x20 0\nSECTION\n  2\nBLOCKS\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n";
     for contour in flat.bodies.iter().flatten() {
-        match &contour[..] {
-            [] => {}
-            // Start, end: the order that ezdxf and dxfgrabber can read.
-            [from, to] => out += &(entity("LINE", "AcDbLine") + &point(10, 20, from) + &point(11, 21, to)),
-            _ => {
-                out += &entity("LWPOLYLINE", "AcDbPolyline");
-                out += &format!(" 90\n{}\n 70\n1\n", contour.len()); // 70, 1: closed
-                contour.iter().for_each(|p| out += &point(10, 20, p));
-            }
+        if let [a, b] = &contour[..] {
+            out += &format!("  0\nLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n{}{}", point(a, 0), point(b, 1));
+            continue;
         }
+        let count = contour.len();
+        out += &format!("  0\nLWPOLYLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbPolyline\n 90\n{count}\n 70\n1\n");
+        out.extend(contour.iter().map(|p| point(p, 0)));
     }
-    out += "  0\nENDSEC\n  0\nEOF\n";
-    write_file(path, out.as_bytes())
+    write_file(path, (out + "  0\nENDSEC\n  0\nEOF\n").as_bytes())
 }

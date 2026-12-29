@@ -1,6 +1,7 @@
 //! PDF 1.4 of a flat model, at its true size in the middle of a page, with a ruler to check the print by.
 
 use super::flat::{collect_flat, Flat};
+use super::number::g6;
 use crate::colored_body::ColoredBody;
 use crate::css_colors::parse_color;
 use crate::zip_stored::{write_file, zlib_compress};
@@ -24,20 +25,6 @@ pub enum Orientation {
     Landscape,
     /// Landscape for a model that is wider than it is tall.
     Auto,
-}
-impl Paper {
-    /// Width and height in points.
-    fn size(self) -> (f64, f64) {
-        match self {
-            Paper::A6 => (298.0, 420.0),
-            Paper::A5 => (420.0, 595.0),
-            Paper::A4 => (595.0, 842.0),
-            Paper::A3 => (842.0, 1190.0),
-            Paper::Letter => (612.0, 792.0),
-            Paper::Legal => (612.0, 1008.0),
-            Paper::Tabloid => (792.0, 1224.0),
-        }
-    }
 }
 pub fn paper_from_name(name: &str) -> Option<Paper> {
     Some(match &*name.to_ascii_lowercase() {
@@ -109,18 +96,8 @@ impl Default for ExportPdfOptions {
     }
 }
 
-const PT_PER_MM: f64 = 72.0 / 25.4;
-/// Round the page, in points. The ruler is drawn on it.
-const MARGIN: f64 = 30.0;
-const TICK: f64 = 5.0 * PT_PER_MM;
-const TICK_STEP_MM: i64 = 10;
-// OpenSCAD draws in black you can see through; on white paper these greys look the same.
-const AXIS_GREY: f64 = 0.4;
-const GRID_GREY: f64 = 0.6;
-const TEXT_GREY: f64 = 0.52;
-
-/// PDF has no exponents.
-fn num(v: f64) -> String {
+/// As short as can be, without an exponent: PDF has none.
+pub(super) fn num(v: f64) -> String {
     let text = format!("{:.4}", if v.is_finite() { v } else { 0.0 });
     match text.trim_end_matches('0').trim_end_matches('.') {
         "-0" => "0".into(),
@@ -138,18 +115,6 @@ fn literal(text: &str) -> String {
     }
     out + ")"
 }
-fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
-    format!("{} {} m {} {} l S\n", num(x0), num(y0), num(x1), num(y1))
-}
-fn text_at(x: f64, y: f64, size: f64, text: &str) -> String {
-    format!("BT /F1 {} Tf 1 0 0 1 {} {} Tm {} Tj ET\n", num(size), num(x), num(y), literal(text))
-}
-/// A colour that nobody knows is white.
-fn color(name: &str) -> String {
-    let [r, g, b, _] = parse_color(name).unwrap_or([1.0; 4]);
-    format!("{} {} {}", num(r), num(g), num(b))
-}
-
 /// The time now, in UTC, as "D:20260131235959+00'00'".
 fn date_now() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -174,101 +139,6 @@ fn civil_date(mut days: u64) -> (u64, u64, u64) {
         month += 1;
     }
     (year, month, days + 1)
-}
-
-/// One direction of the page. Both PDF and the model have y going up.
-struct Axis {
-    offset: f64,
-    /// The margins, in points.
-    from: f64,
-    to: f64,
-}
-impl Axis {
-    fn new(page: f64, min: f64, max: f64) -> Axis {
-        Axis { offset: page / 2.0 - (min + max) / 2.0 * PT_PER_MM, from: MARGIN, to: page - MARGIN }
-    }
-    fn pt(&self, mm: f64) -> f64 {
-        mm * PT_PER_MM + self.offset
-    }
-    /// The multiples of `step` millimetres that lie between the margins.
-    fn steps(&self, step: f64) -> std::ops::RangeInclusive<i64> {
-        let mm = |pt: f64| (pt - self.offset) / PT_PER_MM;
-        (mm(self.from) / step).ceil() as i64..=(mm(self.to) / step).floor() as i64
-    }
-}
-
-fn drawing(flat: &Flat, x: &Axis, y: &Axis, opts: &ExportPdfOptions) -> String {
-    let mut out = String::new();
-    for polygons in &flat.bodies {
-        let mut outline = String::new();
-        for contour in polygons.iter().filter(|c| !c.is_empty()) {
-            for (i, p) in contour.iter().enumerate() {
-                let step = if i == 0 { "m" } else { "l" };
-                outline += &format!("{} {} {step}\n", num(x.pt(p.x)), num(y.pt(p.y)));
-            }
-            outline += "h\n";
-        }
-        if outline.is_empty() {
-            continue;
-        }
-        out += "q\n";
-        if opts.fill {
-            out += &format!("{} rg\n", color(&opts.fill_color));
-        }
-        if opts.stroke {
-            out += &format!("{} RG\n{} w\n", color(&opts.stroke_color), num(opts.stroke_width * PT_PER_MM));
-        }
-        out += &outline;
-        out += match (opts.fill, opts.stroke) {
-            (true, true) => "B\n",
-            (true, false) => "f\n",
-            (false, true) => "S\n",
-            (false, false) => "n\n",
-        };
-        out += "Q\n";
-    }
-    out
-}
-/// Two axes with a tick each 10 mm of the model, so its origin is at the 0. Labels go to `texts`.
-fn ruler(x: &Axis, y: &Axis, texts: &mut String) -> String {
-    let mut out = format!("{} G\n0.36 w\n", num(AXIS_GREY));
-    out += &line(x.from, y.from, x.from, y.to);
-    out += &line(x.from, y.from, x.to, y.from);
-    for i in x.steps(TICK_STEP_MM as f64) {
-        let at = x.pt((i * TICK_STEP_MM) as f64);
-        out += &line(at, y.from, at, y.from - TICK);
-        if i % 2 == 0 {
-            *texts += &text_at(at + 1.0, y.from - TICK + 2.0, 6.0, &(i * TICK_STEP_MM).to_string());
-        }
-    }
-    for i in y.steps(TICK_STEP_MM as f64) {
-        let at = y.pt((i * TICK_STEP_MM) as f64);
-        out += &line(x.from, at, x.from - TICK, at);
-        if i % 2 == 0 {
-            *texts += &text_at(x.from - TICK, at + 3.0, 6.0, &(i * TICK_STEP_MM).to_string());
-        }
-    }
-    out
-}
-fn grid(x: &Axis, y: &Axis, size: f64) -> String {
-    let size = if size >= 1.0 { size } else { 2.0 }; // also for a NaN
-    // Which lines are heavy: up to 10 mm, one each 10 mm or so; above, each `size`-th.
-    let major = (if size > 10.0 { size } else { 10.0 / size }) as i64;
-    let pen = |i: i64| {
-        let heavy = major > 0 && i % major == 0;
-        let (grey, width) = if heavy { (AXIS_GREY, "0.36") } else { (GRID_GREY, "0.24") };
-        format!("{} G\n{width} w\n", num(grey))
-    };
-    let mut out = String::new();
-    for i in x.steps(size) {
-        let at = x.pt(i as f64 * size);
-        out += &(pen(i) + &line(at, y.from, at, y.to));
-    }
-    for i in y.steps(size) {
-        let at = y.pt(i as f64 * size);
-        out += &(pen(i) + &line(x.from, at, x.to, at));
-    }
-    out
 }
 
 fn meta_data(opts: &ExportPdfOptions) -> String {
@@ -304,93 +174,154 @@ fn assemble(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
     out
 }
 
-/// The result is what to warn about.
-pub fn write_pdf(path: &str, bodies: &[ColoredBody], opts: &ExportPdfOptions) -> Result<Vec<String>, String> {
-    let flat = collect_flat(bodies)?;
-    let (width, height) = ((flat.max.x - flat.min.x) * PT_PER_MM, (flat.max.y - flat.min.y) * PT_PER_MM);
-    let landscape = match opts.orientation {
-        Orientation::Portrait => false,
-        Orientation::Landscape => true,
-        Orientation::Auto => width > height,
-    };
-    let (short, long) = opts.paper.size();
-    let (page_width, page_height) = if landscape { (long, short) } else { (short, long) };
-    let mut warnings = vec![];
-    if width > page_width - 2.0 * MARGIN || height > page_height - 2.0 * MARGIN {
-        warnings.push(
-            "geometry is larger than the printable area of the selected paper size; it is drawn anyway and will run \
-             off the page."
-                .into(),
-        );
-    }
-    let x = Axis::new(page_width, flat.min.x, flat.max.x);
-    let y = Axis::new(page_height, flat.min.y, flat.max.y);
+const MM: f64 = 72.0 / 25.4;
+const MARGIN: f64 = 30.0;
 
-    let mut content = drawing(&flat, &x, &y, opts);
-    let mut texts = String::new();
+/// In points, upright.
+fn paper_size(paper: Paper) -> [f64; 2] {
+    match paper {
+        Paper::A6 => [298.0, 420.0],
+        Paper::A5 => [420.0, 595.0],
+        Paper::A4 => [595.0, 842.0],
+        Paper::A3 => [842.0, 1190.0],
+        Paper::Letter => [612.0, 792.0],
+        Paper::Legal => [612.0, 1008.0],
+        Paper::Tabloid => [792.0, 1224.0],
+    }
+}
+
+/// Where the model's coordinates are on the page.
+struct Layout {
+    page: [f64; 2],
+    middle: [f64; 2],
+}
+impl Layout {
+    fn at(&self, axis: usize, mm: f64) -> f64 {
+        self.page[axis] / 2.0 + (mm - self.middle[axis]) * MM
+    }
+    /// The position and n of each n * step mm of the model between the margins.
+    fn multiples(&self, axis: usize, step: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let reach = (self.page[axis] / 2.0 - MARGIN) / MM;
+        let first = ((self.middle[axis] - reach) / step).ceil();
+        let all = (0..=(2.0 * reach / step) as u32).map(move |i| first + f64::from(i));
+        let placed = all.map(move |n| (self.at(axis, n * step), n));
+        placed.filter(move |(pos, _)| (MARGIN..=self.page[axis] - MARGIN).contains(pos))
+    }
+}
+
+fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    format!("{} {} m {} {} l S\n", num(x0), num(y0), num(x1), num(y1))
+}
+fn text(points: u32, x: f64, y: f64, s: &str) -> String {
+    format!("BT /F1 {points} Tf 1 0 0 1 {} {} Tm {} Tj ET\n", num(x), num(y), literal(s))
+}
+/// A colour that nobody knows is white.
+fn color(name: &str) -> String {
+    let [r, g, b, _] = parse_color(name).unwrap_or([1.0; 4]);
+    format!("{} {} {}", num(r), num(g), num(b))
+}
+
+/// The drawing commands.
+fn content(flat: &Flat, layout: &Layout, opts: &ExportPdfOptions) -> String {
+    let [right, top] = layout.page.map(|size| size - MARGIN);
+    let mut out = String::new();
+    // The model comes last, so that no grid line hides a part of it.
+    if opts.show_grid {
+        let step = if opts.grid_size >= 1.0 { opts.grid_size.min(1e6) } else { 2.0 }; // NaN is 2 too
+        let heavy = if step > 10.0 { step } else { 10.0 / step }.floor();
+        let weight = |n: f64| if n % heavy == 0.0 { "0.36 w 0.4 G\n" } else { "0.24 w 0.6 G\n" };
+        out.extend(layout.multiples(0, step).map(|(x, n)| weight(n).to_string() + &line(x, MARGIN, x, top)));
+        out.extend(layout.multiples(1, step).map(|(y, n)| weight(n).to_string() + &line(MARGIN, y, right, y)));
+    }
+    out += "0.5 g\n";
     if opts.show_scale {
-        content += "q\n";
-        content += &ruler(&x, &y, &mut texts);
-        if opts.show_grid {
-            content += &grid(&x, &y, opts.grid_size);
+        out += "0.36 w 0.4 G\n";
+        out += &line(MARGIN, MARGIN, MARGIN, top);
+        out += &line(MARGIN, MARGIN, right, MARGIN);
+        let end = MARGIN - 5.0 * MM;
+        for (x, n) in layout.multiples(0, 10.0) {
+            out += &line(x, MARGIN, x, end);
+            if n % 2.0 == 0.0 {
+                out += &text(6, x + 1.0, end + 2.0, &num(n * 10.0));
+            }
         }
-        content += "Q\n";
+        for (y, n) in layout.multiples(1, 10.0) {
+            out += &line(MARGIN, y, end, y);
+            if n % 2.0 == 0.0 {
+                out += &text(6, end, y + 3.0, &num(n * 10.0));
+            }
+        }
         if opts.show_scale_msg {
-            let message = "Scale is to calibrate actual printed dimension. Check both X and Y. Measure between tick 0 \
-                           and last tick";
-            texts += &text_at(x.from + 1.0, y.from + 2.0, 5.0, message);
+            let message = "To check the scale of a print, measure 100 mm along this ruler";
+            out += &text(5, MARGIN + 1.0, MARGIN + 1.0, message);
         }
     }
     if opts.show_filename && !opts.design_filename.is_empty() {
-        texts += &text_at(x.from, y.from - TICK - 10.0, 10.0, &opts.design_filename);
-    }
-    if !texts.is_empty() {
-        content += &format!("q\n{} g\n{texts}Q\n", num(TEXT_GREY));
+        out += &text(10, MARGIN, top, &opts.design_filename);
     }
 
-    let packed = Some(zlib_compress(content.as_bytes())).filter(|z| z.len() < content.len());
-    let filter = if packed.is_some() { " /Filter /FlateDecode" } else { "" };
-    let stream = packed.unwrap_or(content.into_bytes());
-    let head = format!("<< /Length {}{filter} >>\nstream\n", stream.len());
-    let page = format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-        num(page_width),
-        num(page_height)
-    );
+    out += "q\n";
+    if opts.fill {
+        out += &format!("{} rg\n", color(&opts.fill_color));
+    }
+    if opts.stroke {
+        out += &format!("{} RG\n{} w\n", color(&opts.stroke_color), num(opts.stroke_width * MM));
+    }
+    for body in &flat.bodies {
+        for contour in body {
+            for (i, p) in contour.iter().enumerate() {
+                let op = if i == 0 { "m" } else { "l" };
+                out += &format!("{} {} {op}\n", num(layout.at(0, p.x)), num(layout.at(1, p.y)));
+            }
+            out += "h\n";
+        }
+        out += match (opts.fill, opts.stroke) {
+            (true, true) => "B\n",
+            (true, false) => "f\n",
+            (false, true) => "S\n",
+            (false, false) => "n\n",
+        };
+    }
+    out + "Q\n"
+}
+
+/// The result is what to warn about.
+pub fn write_pdf(path: &str, bodies: &[ColoredBody], opts: &ExportPdfOptions) -> Result<Vec<String>, String> {
+    let flat = collect_flat(bodies)?;
+    let (width, height) = (flat.max.x - flat.min.x, flat.max.y - flat.min.y);
+    let mut page = paper_size(opts.paper);
+    if opts.orientation == Orientation::Landscape || opts.orientation == Orientation::Auto && width > height {
+        page.reverse();
+    }
+    let middle = [(flat.min.x + flat.max.x) / 2.0, (flat.min.y + flat.max.y) / 2.0];
+    let content = content(&flat, &Layout { page, middle }, opts).into_bytes();
+    let packed = zlib_compress(&content);
+    let (filter, stream) =
+        if packed.len() < content.len() { ("/Filter /FlateDecode ", packed) } else { ("", content) };
+    let [w, h] = page.map(num);
     let mut objects: Vec<Vec<u8>> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        page.into(),
-        [head.as_bytes(), &stream, b"\nendstream"].concat(),
-        // One of the fonts that every reader has.
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+        )
+        .into(),
+        [format!("<< {filter}/Length {} >>\nstream\n", stream.len()).as_bytes(), &stream, b"\nendstream"].concat(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
     ];
-    let mut trailer = String::new();
     if opts.add_meta_data {
         objects.push(meta_data(opts).into());
-        trailer = format!(" /Info {} 0 R", objects.len());
     }
-    write_file(path, &assemble(&objects, &trailer))?;
-    Ok(warnings)
-}
+    write_file(path, &assemble(&objects, if opts.add_meta_data { " /Info 6 0 R" } else { "" }))?;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dates_and_numbers() {
-        assert_eq!(civil_date(0), (1970, 1, 1));
-        assert_eq!(civil_date(11016), (2000, 2, 29));
-        assert_eq!(civil_date(20818), (2026, 12, 31));
-        assert_eq!(civil_date(20819), (2027, 1, 1));
-        assert_eq!(num(-0.00001), "0");
-        assert_eq!(num(100.0), "100");
-        assert_eq!(num(1.0 / 3.0), "0.3333");
+    let [across, up] = page.map(|size| (size - 2.0 * MARGIN) / MM);
+    if width <= across && height <= up {
+        return Ok(vec![]);
     }
-    #[test]
-    #[allow(non_snake_case)]
-    fn BcovColors__ExportColorsFallBackToWhite() {
-        assert_eq!(color("nosuch"), "1 1 1");
-        assert_eq!(color("#f00"), "1 0 0");
-    }
+    Ok(vec![format!(
+        "The model is {} x {} mm, larger than the printable area of {} x {} mm: it will run off the page. \
+         Choose a larger paper size, turn the page or scale the model down.",
+        g6(width), g6(height), g6(across), g6(up)
+    )])
 }

@@ -309,9 +309,8 @@ fn Polyhedron__ClosedButUglyMeshesStillBuildSolids() {
 // old drop-it behaviour -- but now says so instead of vanishing mutely.
 // BelfrySCAD #1127: the skin() of a dovetail whose two 12-point end caps
 // are not flat. How a face that is not flat folds is a choice; the
-// best-shaped-ear rule folded the far cap across its middle where
-// OpenSCAD's libtess2 runs it along an edge, and came out 0.007 larger.
-// Faces now go through libtess2 as OpenSCAD's do. 6.79212 is OpenSCAD
+// first rule here folded the far cap across its middle where OpenSCAD
+// runs it along an edge, and came out 0.007 larger. 6.79212 is OpenSCAD
 // 2026.02's volume for exactly this polyhedron.
 #[test]
 fn Polyhedron__FaceThatIsNotFlatFoldsAsOpenScadFoldsIt() {
@@ -363,8 +362,7 @@ fn Polyhedron__PointsThatAreNotAListWarnAsOpenScadDoes() {
 #[test]
 fn Polyhedron__FaceWithARepeatedPointIsTheTriangleItReducesTo() {
     // [0,1,2,2] repeats a point, and [0,2,4,3] has point 4 at point 3's
-    // position: each is a triangle once the repeat is dropped, as OpenSCAD's
-    // tessellate_faces drops it. The tetrahedron comes out whole.
+    // position: each is a triangle once the repeat is dropped. The tetrahedron comes out whole.
     let e = eval_src("polyhedron(points=[[0,0,0],[10,0,0],[0,10,0],[0,0,10],[0,0,10]], faces=[[0,1,2,2],[0,3,1],[0,2,4,3],[1,3,2]]);");
     let log = e.messages();
     assert!(log.is_empty());
@@ -393,6 +391,67 @@ fn Polyhedron__KeyholeFaceIsTriangulatedByTheEarClipper() {
     assert_eq!(e.bodies[0].solid().status(), MeshError::NoError);
     assert_near!(e.bodies[0].solid().volume(), 168.0, 1e-9);
     assert_eq!(e.bodies[0].solid().genus(), 1);
+}
+
+#[test]
+fn Polyhedron__AFaceThatIsNotFlatFoldsAsInOpenScad() {
+    // The split into triangles decides the shape. Volumes and areas of what OpenSCAD 2026.11-RC1 writes.
+    for (code, volume, area) in [
+        (
+            "polyhedron([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 5], [10, 0, 8], [10, 10, 5], [0, \
+             10, 8]],[[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]]);",
+            700.0,
+            468.628,
+        ),
+        (
+            "polyhedron([[7.0949, 0.0, 0], [2.1399, 6.586, 0], [-3.0965, 2.2497, 0], [-6.8255, -4.959, 0], \
+             [1.7785, -5.4738, 0], [8.3749, -0.6964, 7.0338], [1.3552, 5.4144, 7.2916], [-3.9912, 1.6857, 8.44], \
+             [-7.4556, -4.9587, 7.4232], [0.333, -6.2225, 6.1228]],[[0, 1, 2, 3, 4], [9, 8, 7, 6, 5], [0, 5, 6, \
+             1], [1, 6, 7, 2], [2, 7, 8, 3], [3, 8, 9, 4], [4, 9, 5, 0]]);",
+            677.824,
+            488.911,
+        ),
+        (
+            "polyhedron([[8.2603, 0.0, 0], [2.6802, 4.6422, 0], [-3.2846, 5.6891, 0], [-9.8459, 0.0, 0], \
+             [-3.5613, -6.1683, 0], [2.4256, -4.2012, 0], [8.2603, 0.0, 11.1559], [2.6802, 4.6422, 7.0185], \
+             [-3.2846, 5.6891, 11.9123], [-9.8459, 0.0, 8.4067], [-3.5613, -6.1683, 7.2933], [2.4256, -4.2012, \
+             7.7602]],[[0, 1, 2, 3, 4, 5], [11, 10, 9, 8, 7, 6], [0, 6, 7, 1], [1, 7, 8, 2], [2, 8, 9, 3], [3, 9, \
+             10, 4], [4, 10, 11, 5], [5, 11, 6, 0]]);",
+            1121.64,
+            665.411,
+        ),
+        // a face that ends on its first point
+        (
+            "polyhedron([[5.9372, 0.0, 0], [4.7639, 5.9738, 0], [-1.7661, 7.7378, 0], [-6.1438, 2.9587, 0], \
+             [-7.3593, -3.544, 0], [-1.3084, -5.7326, 0], [3.0362, -3.8073, 0], [5.9372, 0.0, 8.3016], [4.7639, \
+             5.9738, 10.4387], [-1.7661, 7.7378, 11.9269], [-6.1438, 2.9587, 8.1356], [-7.3593, -3.544, 11.4468], \
+             [-1.3084, -5.7326, 11.0823], [3.0362, -3.8073, 10.2161]],[[0, 1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, \
+             8, 7, 13], [0, 7, 8, 1], [1, 8, 9, 2], [2, 9, 10, 3], [3, 10, 11, 4], [4, 11, 12, 5], [5, 12, 13, \
+             6], [6, 13, 7, 0]]);",
+            1211.03,
+            696.034,
+        ),
+    ] {
+        let e = eval_src(code);
+        assert!(e.messages().is_empty(), "{:?}", e.messages());
+        assert_eq!(e.bodies.len(), 1);
+        assert_near!(e.bodies[0].solid().volume(), volume, volume * 1e-4);
+        assert_near!(e.bodies[0].solid().surface_area(), area, area * 1e-4);
+    }
+}
+
+#[test]
+fn Polyhedron__AFaceOfHugeCoordinatesFoldsAsASmallOne() {
+    // libtess2 multiplies coordinates in single precision, which overflows from about 1e25. 2^100 and 2^300 are exact.
+    for power in [100, 300] {
+        let e = eval_src(&format!(
+            "s = 2^{power}; polyhedron(s * \
+             [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,5],[10,0,8],[10,10,5],[0,10,8]], \
+             [[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]]);"
+        ));
+        assert_eq!(e.bodies.len(), 1);
+        assert_near!(e.bodies[0].solid().volume() / 2f64.powi(3 * power), 700.0, 1e-9);
+    }
 }
 
 // -- sphere(style=) -------------------------------------------------------

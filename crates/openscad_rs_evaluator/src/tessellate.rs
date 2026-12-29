@@ -1,5 +1,5 @@
-//! Splits a polygon in space into triangles exactly as OpenSCAD does: libtess2 of 2015-01-13 with
-//! OpenSCAD's two changes, for one contour, the odd winding rule and constrained Delaunay output.
+//! Splits a polygon in space into triangles: libtess2 of 2015-01-13 (its commit c655ece with its own
+//! e8cac53, 7e004eb and d7c34ac), for one contour, the odd winding rule and constrained Delaunay output.
 //! It works in single precision, and the order of everything matters: a face that is not flat has
 //! no one right split, so any other tessellator folds it differently.
 //!
@@ -839,7 +839,10 @@ impl Sweep {
         let list = s.mesh.vert_list();
         s.queue = Queue::new(&mut s.mesh.verts, list);
         // An edge below everything and one above.
-        let margin = |i: usize| f64::from(max[i] - min[i]).max(0.01);
+        let margin = |i: usize| {
+            let size = f64::from(max[i] - min[i]);
+            if size > 0.0 { size } else { 0.01 }
+        };
         let low = |i: usize| (f64::from(min[i]) - margin(i)) as f32;
         let high = |i: usize| (f64::from(max[i]) + margin(i)) as f32;
         for t in [low(1), high(1)] {

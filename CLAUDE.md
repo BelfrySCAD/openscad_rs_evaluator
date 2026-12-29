@@ -14,6 +14,9 @@ A Rust port of `openscad_cpp_evaluator` 1.76.0 (commit `97a84e3`) and `openscad_
   them with `OPENSCAD_FONT_PATH=DIR`.
 - No C or C++ dependency.
 
+- **Do not read OpenSCAD's source.** It is GPL and this is MIT. Work from what the program does, its
+  documentation and the references of the file formats; the C++ `CLAUDE.md` says more.
+
 ## How a script runs
 
 1. `openscad_rs_parser`: text to `NodeRef`s (`Arc`, shared by every program that includes a file).

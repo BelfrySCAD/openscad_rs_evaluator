@@ -21,6 +21,7 @@ use crate::value::*;
 use crate::vm::{run_expr_chunk, run_module_body, VmFrame};
 use openscad_rs_parser::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -237,67 +238,53 @@ enum Order {
     Le,
     Ge,
 }
-impl Order {
-    fn holds<T: PartialOrd + ?Sized>(self, x: &T, y: &T) -> bool {
-        match self {
-            Order::Lt => x < y,
-            Order::Gt => x > y,
-            Order::Le => x <= y,
-            Order::Ge => x >= y,
+fn no_order(a: &Value, op: &str, b: &Value) -> String {
+    let (a, b) = (osc_type_name(a), osc_type_name(b));
+    let what = if a == b { "operation undefined" } else { "undefined operation" };
+    format!("{what} ({a} {op} {b})")
+}
+/// How `a` compares to `b`: `Ok(None)` if one is a NaN. The inner error is for two values that have
+/// no order. If that is because of an element of theirs, its text says which; otherwise it is empty.
+fn three_way(a: &Value, b: &Value, depth: usize) -> EvalResult<Result<Option<cmp::Ordering>, String>> {
+    let (a, b) = match (a, b) {
+        (Value::Num(a), Value::Num(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Bool(a), Value::Bool(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Str(a), Value::Str(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Range(a), Value::Range(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::List(a), Value::List(b)) => (a, b),
+        _ => return Ok(Err(String::new())),
+    };
+    check_value_depth(depth + 1)?;
+    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        match three_way(x, y, depth + 1)? {
+            Ok(None | Some(cmp::Ordering::Equal)) => {} // a NaN is neither less nor greater
+            Err(text) => {
+                let text = if text.is_empty() { no_order(x, "<", y) } else { text };
+                return Ok(Err(format!("{text}\n\tin vector comparison at index {i}")));
+            }
+            decided => return Ok(decided),
         }
     }
-    fn symbol(self) -> &'static str {
-        match self {
-            Order::Lt => "<",
-            Order::Gt => ">",
-            Order::Le => "<=",
-            Order::Ge => ">=",
-        }
-    }
+    Ok(Ok(a.len().partial_cmp(&b.len())))
 }
 /// The inner error is the warning for two values that have no order.
-type Ordered = EvalResult<Result<bool, String>>;
-
-fn list_less(a: &List, b: &List, depth: usize) -> Ordered {
-    let depth = depth + 1;
-    check_value_depth(depth)?;
-    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-        if let (Value::Num(x), Value::Num(y)) = (x, y) {
-            if x < y {
-                return Ok(Ok(true));
-            }
-            if y < x {
-                return Ok(Ok(false));
-            }
-            continue;
+fn compare(op: Order, a: &Value, b: &Value) -> EvalResult<Result<bool, String>> {
+    // `a > b` is `b < a` and `a <= b` is `b >= a`: a warning about an element names its operands that way round.
+    let (x, y) = if matches!(op, Order::Gt | Order::Le) { (b, a) } else { (a, b) };
+    Ok(match three_way(x, y, 0)? {
+        Ok(found) if matches!(op, Order::Lt | Order::Gt) => Ok(found.is_some_and(|o| o.is_lt())),
+        Ok(found) => Ok(found.is_some_and(|o| o.is_ge())),
+        Err(text) if !text.is_empty() => Err(text),
+        Err(_) => {
+            let op = match op {
+                Order::Lt => "<",
+                Order::Gt => ">",
+                Order::Le => "<=",
+                Order::Ge => ">=",
+            };
+            Err(no_order(a, op, b))
         }
-        match compare(Order::Lt, x, y, depth)? {
-            Err(e) => return Ok(Err(format!("{e}\n\tin vector comparison at index {i}"))),
-            Ok(true) => return Ok(Ok(true)),
-            Ok(false) => {}
-        }
-        if compare(Order::Lt, y, x, depth)? == Ok(true) {
-            return Ok(Ok(false));
-        }
-    }
-    Ok(Ok(a.len() < b.len()))
-}
-fn compare(op: Order, a: &Value, b: &Value, depth: usize) -> Ordered {
-    let types = || format!("({} {} {})", osc_type_name(a), op.symbol(), osc_type_name(b));
-    Ok(Ok(match (a, b) {
-        (Value::Num(x), Value::Num(y)) => op.holds(x, y),
-        (Value::Bool(x), Value::Bool(y)) => op.holds(x, y),
-        (Value::Str(x), Value::Str(y)) => op.holds::<str>(x, y),
-        (Value::List(x), Value::List(y)) => {
-            let swap = matches!(op, Order::Gt | Order::Le);
-            let less = if swap { list_less(y, x, depth)? } else { list_less(x, y, depth)? };
-            return Ok(less.map(|l| l == matches!(op, Order::Lt | Order::Gt)));
-        }
-        _ if std::mem::discriminant(a) != std::mem::discriminant(b) => {
-            return Ok(Err(format!("undefined operation {}", types())))
-        }
-        _ => return Ok(Err(format!("operation undefined {}", types()))),
-    }))
+    })
 }
 
 impl Evaluator {
@@ -785,7 +772,7 @@ impl Evaluator {
             _ => None,
         };
         if let Some(op) = order {
-            return Ok(match compare(op, a, b, 0)? {
+            return Ok(match compare(op, a, b)? {
                 Ok(r) => Value::Bool(r),
                 Err(text) => {
                     self.warn(&text, pos);

@@ -90,63 +90,46 @@ fn ear_clip(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     emit_fan(out, &rest);
 }
 
-/// The triangles that fill the outline `face`. `None` when they do not use each of its edges, so
-/// that the solid would have a hole.
-fn fill_face(points: &[[f32; 3]], face: &[usize]) -> Option<Vec<[usize; 3]>> {
-    let mut edges: HashMap<(usize, usize), i32> = HashMap::new();
-    for (i, v) in face.iter().enumerate() {
-        *edges.entry((*v, face[(i + 1) % face.len()])).or_default() += 1;
-    }
-    let mut tris = tessellate(points)?;
-    for tri in &mut tris {
-        *tri = tri.map(|i| face[i]);
-        let sides = |[a, b, c]: [usize; 3]| [(a, b), (b, c), (c, a)];
-        // The first side that is on the outline says which way round it goes.
-        let mut reverse = false;
-        for (a, b) in sides(*tri) {
-            if edges.contains_key(&(a, b)) {
-                reverse = false;
-                break;
-            }
-            reverse |= edges.contains_key(&(b, a));
-        }
-        if reverse {
-            tri.swap(1, 2);
-        }
-        for side in sides(*tri) {
-            if let Some(count) = edges.get_mut(&side) {
-                *count -= 1;
-                if *count == 0 {
-                    edges.remove(&side);
-                }
-            }
-        }
-    }
-    edges.is_empty().then_some(tris)
-}
+/// Splits a face as OpenSCAD does, which decides how one that is not flat folds: libtess2, given the
+/// points in reverse. `ear_clip` takes what libtess2 cannot give back whole.
 fn triangulate_face(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     if let [a, b, c] = *face {
         return emit(out, [a, b, c]);
     }
-    // The tessellator multiplies coordinates in single precision and never ends on an infinity: a face
-    // that large is given to it smaller, by a power of two.
+    // libtess2 multiplies floats, which must not overflow. A power of two keeps every bit.
     let largest = face.iter().flat_map(|i| verts[*i]).fold(0.0, |m: f64, c| m.max(c.abs()));
-    let by = if largest > 1e15 { 0.5f64.powi(largest.log2() as i32) } else { 1.0 };
-    // Points that are equal in single precision are one.
-    let single = |i: usize| verts[i].map(|c| (c * by) as f32);
-    let mut face = face.to_vec();
-    face.dedup_by(|b, a| single(*a) == single(*b));
-    while face.len() > 1 && single(face[0]) == single(face[face.len() - 1]) {
-        face.pop();
+    let scale = if largest > 1e15 { 2f64.powi(-(largest.log2() as i32).min(1000)) } else { 1.0 };
+    let mut corners: Vec<(usize, [f32; 3])> =
+        face.iter().map(|i| (*i, verts[*i].map(|c| (c * scale) as f32))).collect();
+    corners.dedup_by_key(|(_, p)| *p);
+    while corners.len() > 1 && corners[0].1 == corners[corners.len() - 1].1 {
+        corners.pop();
     }
+    let face: Vec<usize> = corners.iter().map(|(i, _)| *i).collect();
     if face.len() <= 3 {
         return emit_fan(out, &face);
     }
-    let points: Vec<[f32; 3]> = face.iter().map(|i| single(*i)).collect();
-    match fill_face(&points, &face) {
-        Some(tris) => tris.into_iter().for_each(|t| emit(out, t)),
-        None => ear_clip(verts, &face, out),
+
+    corners.reverse();
+    let points: Vec<[f32; 3]> = corners.iter().map(|(_, p)| *p).collect();
+    let tris: Vec<[usize; 3]> =
+        tessellate(&points).unwrap_or_default().into_iter().map(|[a, b, c]| [c, b, a].map(|i| corners[i].0)).collect();
+    // Each edge of the outline, both ways: how often the outline has it less how often the triangles do.
+    let mut missing: HashMap<(usize, usize), i32> = HashMap::new();
+    for (i, a) in face.iter().enumerate() {
+        let b = face[(i + 1) % face.len()];
+        *missing.entry((*a, b)).or_default() += 1;
+        missing.entry((b, *a)).or_default();
     }
+    for [a, b, c] in &tris {
+        for edge in [(*a, *b), (*b, *c), (*c, *a)] {
+            missing.entry(edge).and_modify(|n| *n -= 1);
+        }
+    }
+    if missing.values().any(|n| *n != 0) {
+        return ear_clip(verts, &face, out);
+    }
+    tris.into_iter().for_each(|t| emit(out, t));
 }
 
 fn read_input(
