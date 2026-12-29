@@ -2511,3 +2511,53 @@ fn Union2d__ADeadEndHairlineIsClosed() {
     }
     assert_near!(around, 60.0 + 40.0, 1e-3);
 }
+
+// A union takes all its parts in one pass. It covers what it did when they
+// were added one by one: tiles that share edges are one square ...
+#[test]
+fn Union2d__TilesThatShareEdgesAreOneShape() {
+    let e = eval_src("union() { for (i=[0:19]) for (j=[0:19]) translate([i, j]) square(1); }");
+    assert_eq!(e.bodies.len(), 1);
+    assert_eq!(e.bodies[0].flat().num_contour(), 1);
+    assert_near!(e.bodies[0].flat().area(), 400.0, 1e-6);
+}
+
+// ... and a hole stays only where no other part covers it: here each frame
+// but the first has its hole covered by the frame before it.
+#[test]
+fn Union2d__OnlyUncoveredHolesAreLeft() {
+    let e = eval_src(
+        "linear_extrude(1) for (i=[0:9]) translate([i * 5, 0])
+        difference() { square(10); translate([1, 4]) square(2); }",
+    );
+    assert_near!(sole_body(&e).volume(), 550.0 - 4.0, 1e-6);
+}
+
+// Statements of one colour in a row are united together; the painter's order
+// between colours stays.
+#[test]
+fn Union2dColor__AColourComesBackAfterAnother() {
+    let e = eval_src(
+        "union() { color(\"red\") square(10); color(\"red\") translate([5, 0]) square(10);
+        color(\"blue\") translate([10, 0]) square(10); color(\"red\") translate([18, 0]) square(10); }",
+    );
+    let parts = coloured_areas(&e.bodies);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, RED);
+    assert_near!(parts[0].1, 100.0 + 100.0, 1e-6);
+    assert_near!(parts[1].1, 80.0, 1e-6);
+}
+
+// One statement with two colours: it covers what came before it, not itself.
+#[test]
+fn Union2dColor__AStatementOfTwoColoursCoversWhatCameBefore() {
+    let e = eval_src(
+        "union() { color(\"red\") square(10);
+        for (i=[0, 1]) color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }",
+    );
+    let parts = coloured_areas(&e.bodies);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, RED);
+    assert_near!(parts[0].1, 50.0 + 100.0, 1e-6);
+    assert_near!(parts[1].1, 100.0, 1e-6);
+}

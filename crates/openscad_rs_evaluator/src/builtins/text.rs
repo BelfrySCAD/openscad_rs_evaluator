@@ -119,7 +119,7 @@ pub fn generate_text(
     let num = |name| param(params, name).as_num().unwrap_or(0.0);
     let (scale, segs) = (num("scale"), num("segs") as usize);
     let fonts = ev.fonts();
-    let mut all: Option<Section> = None;
+    let mut drawn = vec![];
     for placed in param(params, "glyphs").as_list().iter().flat_map(|l| l.iter()) {
         let [glyph, x, y] = [0, 1, 2].map(|i| placed.as_list().and_then(|p| p[i].as_num()).unwrap_or(0.0));
         let contours = fonts.glyph_outline(num("font_handle") as FontHandle, glyph as GlyphId, segs);
@@ -127,12 +127,12 @@ pub fn generate_text(
             continue;
         }
         // Holes turn the other way round, so this rule leaves them empty.
-        let drawn = Section::new(&contours, FillRule::NonZero)
+        let one = Section::new(&contours, FillRule::NonZero)
             .transform(&Mat2x3::from_cols(Vec2::new(scale, 0.0), Vec2::new(0.0, scale), Vec2::new(0.0, 0.0)))
             .translate(Vec2::new(x, y));
-        all = Some(all.map_or(drawn.clone(), |a| a.plus(&drawn)));
+        drawn.push(one);
     }
-    let moved = all.unwrap_or_default().translate(Vec2::new(num("offset_x"), num("offset_y")));
+    let moved = Section::batch(&drawn).translate(Vec2::new(num("offset_x"), num("offset_y")));
     Ok(vec![ColoredBody { color: value_to_color(param(params, "color")), ..ColoredBody::flat(moved) }])
 }
 
