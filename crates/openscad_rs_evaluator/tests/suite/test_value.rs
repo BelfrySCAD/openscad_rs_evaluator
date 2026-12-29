@@ -49,7 +49,9 @@ fn OscEqual__RangeComparesComponentwise() {
     // operator== when neither side is a list/object, which for two
     // OscRange values invokes this.
     assert!(osc_equal(range(1.0, 2.0, 5.0), range(1.0, 2.0, 5.0)));
-    assert!(!(osc_equal(range(1.0, 2.0, 5.0), range(1.0, 2.0, 6.0))));
+    assert!(!(osc_equal(range(1.0, 2.0, 5.0), range(1.0, 2.0, 7.0))));
+    // The number of elements counts, not the end: 1, 3, 5 both. OpenSCAD 2026.11-RC1: [0:2] == [0:1:2.5].
+    assert!(osc_equal(range(1.0, 2.0, 5.0), range(1.0, 2.0, 6.0)));
 }
 
 #[test]

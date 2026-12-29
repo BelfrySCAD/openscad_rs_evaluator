@@ -226,6 +226,7 @@ fn BcovValues__AppendEachIntoCopiesAListsElements() {
 #[test]
 fn BcovValues__OnlyValuesOfOneOrderedTypeAreComparable() {
     let (b, n, s, l) = (&true.into(), &num(1.0), &"a".into(), &Value::nums([1.0]));
+    let r = &Value::Range(OscRange { start: 0.0, step: 1.0, end: 0.0 });
     for (x, y, comparable) in [
         (b, b, true),
         (b, n, false),
@@ -235,6 +236,7 @@ fn BcovValues__OnlyValuesOfOneOrderedTypeAreComparable() {
         (s, s, true),
         (l, l, true),
         (l, n, false),
+        (r, r, true),
     ] {
         assert_eq!(osc_comparable(x, y), comparable, "{x:?} {y:?}");
     }

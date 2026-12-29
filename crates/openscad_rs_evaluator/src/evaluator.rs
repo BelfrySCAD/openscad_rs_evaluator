@@ -21,6 +21,7 @@ use crate::value::*;
 use crate::vm::{run_expr_chunk, run_module_body, VmFrame};
 use openscad_rs_parser::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -237,12 +238,53 @@ enum Order {
     Le,
     Ge,
 }
+fn no_order(a: &Value, op: &str, b: &Value) -> String {
+    let (a, b) = (osc_type_name(a), osc_type_name(b));
+    let what = if a == b { "operation undefined" } else { "undefined operation" };
+    format!("{what} ({a} {op} {b})")
+}
+/// How `a` compares to `b`: `Ok(None)` if one is a NaN. The inner error is for two values that have
+/// no order. If that is because of an element of theirs, its text says which; otherwise it is empty.
+fn three_way(a: &Value, b: &Value, depth: usize) -> EvalResult<Result<Option<cmp::Ordering>, String>> {
+    let (a, b) = match (a, b) {
+        (Value::Num(a), Value::Num(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Bool(a), Value::Bool(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Str(a), Value::Str(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::Range(a), Value::Range(b)) => return Ok(Ok(a.partial_cmp(b))),
+        (Value::List(a), Value::List(b)) => (a, b),
+        _ => return Ok(Err(String::new())),
+    };
+    check_value_depth(depth + 1)?;
+    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        match three_way(x, y, depth + 1)? {
+            Ok(None | Some(cmp::Ordering::Equal)) => {} // a NaN is neither less nor greater
+            Err(text) => {
+                let text = if text.is_empty() { no_order(x, "<", y) } else { text };
+                return Ok(Err(format!("{text}\n\tin vector comparison at index {i}")));
+            }
+            decided => return Ok(decided),
+        }
+    }
+    Ok(Ok(a.len().partial_cmp(&b.len())))
+}
 /// The inner error is the warning for two values that have no order.
-type Ordered = EvalResult<Result<bool, String>>;
-
-/// CLEAN-ROOM: to be written from the behaviour specification.
-fn compare(_: Order, _: &Value, _: &Value, _: usize) -> Ordered {
-    Ok(Err("not written yet".into()))
+fn compare(op: Order, a: &Value, b: &Value) -> EvalResult<Result<bool, String>> {
+    // `a > b` is `b < a` and `a <= b` is `b >= a`: a warning about an element names its operands that way round.
+    let (x, y) = if matches!(op, Order::Gt | Order::Le) { (b, a) } else { (a, b) };
+    Ok(match three_way(x, y, 0)? {
+        Ok(found) if matches!(op, Order::Lt | Order::Gt) => Ok(found.is_some_and(|o| o.is_lt())),
+        Ok(found) => Ok(found.is_some_and(|o| o.is_ge())),
+        Err(text) if !text.is_empty() => Err(text),
+        Err(_) => {
+            let op = match op {
+                Order::Lt => "<",
+                Order::Gt => ">",
+                Order::Le => "<=",
+                Order::Ge => ">=",
+            };
+            Err(no_order(a, op, b))
+        }
+    })
 }
 
 impl Evaluator {
@@ -730,7 +772,7 @@ impl Evaluator {
             _ => None,
         };
         if let Some(op) = order {
-            return Ok(match compare(op, a, b, 0)? {
+            return Ok(match compare(op, a, b)? {
                 Ok(r) => Value::Bool(r),
                 Err(text) => {
                     self.warn(&text, pos);

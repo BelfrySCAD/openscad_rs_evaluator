@@ -90,9 +90,46 @@ fn ear_clip(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     emit_fan(out, &rest);
 }
 
-/// CLEAN-ROOM: to be written from the behaviour specification.
+/// Splits a face as OpenSCAD does, which decides how one that is not flat folds: libtess2, given the
+/// points in reverse. `ear_clip` takes what libtess2 cannot give back whole.
 fn triangulate_face(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
-    ear_clip(verts, face, out);
+    if let [a, b, c] = *face {
+        return emit(out, [a, b, c]);
+    }
+    // libtess2 multiplies floats, which must not overflow. A power of two keeps every bit.
+    let largest = face.iter().flat_map(|i| verts[*i]).fold(0.0, |m: f64, c| m.max(c.abs()));
+    let scale = if largest > 1e15 { 2f64.powi(-(largest.log2() as i32).min(1000)) } else { 1.0 };
+    let mut corners: Vec<(usize, [f32; 3])> =
+        face.iter().map(|i| (*i, verts[*i].map(|c| (c * scale) as f32))).collect();
+    corners.dedup_by_key(|(_, p)| *p);
+    while corners.len() > 1 && corners[0].1 == corners[corners.len() - 1].1 {
+        corners.pop();
+    }
+    let face: Vec<usize> = corners.iter().map(|(i, _)| *i).collect();
+    if face.len() <= 3 {
+        return emit_fan(out, &face);
+    }
+
+    corners.reverse();
+    let points: Vec<[f32; 3]> = corners.iter().map(|(_, p)| *p).collect();
+    let tris: Vec<[usize; 3]> =
+        tessellate(&points).unwrap_or_default().into_iter().map(|[a, b, c]| [c, b, a].map(|i| corners[i].0)).collect();
+    // Each edge of the outline, both ways: how often the outline has it less how often the triangles do.
+    let mut missing: HashMap<(usize, usize), i32> = HashMap::new();
+    for (i, a) in face.iter().enumerate() {
+        let b = face[(i + 1) % face.len()];
+        *missing.entry((*a, b)).or_default() += 1;
+        missing.entry((b, *a)).or_default();
+    }
+    for [a, b, c] in &tris {
+        for edge in [(*a, *b), (*b, *c), (*c, *a)] {
+            missing.entry(edge).and_modify(|n| *n -= 1);
+        }
+    }
+    if missing.values().any(|n| *n != 0) {
+        return ear_clip(verts, &face, out);
+    }
+    tris.into_iter().for_each(|t| emit(out, t));
 }
 
 fn read_input(

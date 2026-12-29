@@ -7,6 +7,7 @@ use crate::scope_trail::TrailView;
 use crate::utf8::{utf8_chars, utf8_encode};
 use openscad_rs_parser::{FunctionDeclaration, ModuleDeclaration, NodeRef, ScopeId, SharedString};
 use std::cell::{Cell, OnceCell};
+use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -115,14 +116,25 @@ impl OscRange {
         }
         if self.step == 0.0 { self.start > self.end } else { (self.end - self.start) / self.step < -1e-10 }
     }
+    /// How many steps a range that is not empty takes: without end if a step is 0.
+    fn steps(&self) -> f64 {
+        let n = ((self.end - self.start) / self.step).abs();
+        if n.is_nan() { f64::INFINITY } else { (n + 1e-10).floor() }
+    }
 }
 /// Two empty ranges are equal whatever their bounds, as in OpenSCAD. BOSL2 relies on it: its
 /// `is_nan(x)` is `x != x`.
 impl PartialEq for OscRange {
     fn eq(&self, o: &Self) -> bool {
+        self.partial_cmp(o) == Some(Ordering::Equal)
+    }
+}
+/// An empty range is less than any other. Then the start decides, the step, the number of elements.
+impl PartialOrd for OscRange {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
         match (self.is_empty(), o.is_empty()) {
-            (false, false) => (self.start, self.step, self.end) == (o.start, o.step, o.end),
-            (a, b) => a && b,
+            (false, false) => (self.start, self.step, self.steps()).partial_cmp(&(o.start, o.step, o.steps())),
+            (a, b) => b.partial_cmp(&a),
         }
     }
 }
@@ -335,6 +347,7 @@ pub fn osc_comparable(a: &Value, b: &Value) -> bool {
             | (Value::Num(_), Value::Num(_))
             | (Value::Str(_), Value::Str(_))
             | (Value::List(_), Value::List(_))
+            | (Value::Range(_), Value::Range(_))
     )
 }
 
