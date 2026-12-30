@@ -145,3 +145,7 @@ ECHO: { family : "Liberation Sans", style : "Regular" }
 ECHO: { family : "Liberation Sans", style : "Regular" }
 ECHO: { family : "Liberation Sans", style : "Regular" }
 ECHO: { family : "Liberation Sans", style : "Regular" }
+ECHO: { family : "Odd English", style : "" }
+ECHO: { family : "Odd Roman", style : "" }
+ECHO: { family : "Odd 21", style : "" }
+ECHO: { family : "Odd WWS", style : "" }

@@ -7,3 +7,4 @@ module show(font) {
 }
 for (f = ["Odd Quad", "Odd Quad V", "Odd Typo", "Odd Win", "Odd Mac", "Odd Cubic", "Odd Cubic V", "Odd Line", "Odd Typo Line", "Odd Low", "Odd Empty"]) show(f);
 for (f = ["Odd Units", "Odd Bare", "Odd Bitmaps", "Odd Old Bitmaps"]) echo(fontmetrics(font = f).font);
+for (f = ["Odd English", "Odd Roman", "Odd 21", "Odd WWS"]) echo(fontmetrics(font = f).font);

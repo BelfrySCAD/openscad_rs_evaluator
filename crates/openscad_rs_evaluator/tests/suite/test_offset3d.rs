@@ -304,6 +304,16 @@ fn boxed(size: [f64; 3], x: f64) -> Solid {
 }
 
 #[test]
+fn Offset3D__PlanesThatMeetInALineOrNotAtAllMakeNoCorner() {
+    let v = Vec3::new;
+    let (o, x, y, z) = (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    assert_eq!(corner_points(o, &[x, x * -1.0, y, z], 1.0).len(), 2);
+    // Seven and up go by the dual.
+    let ns = [z, x, x * -1.0, y, y * -1.0, v(0.6, 0.8, 0.0), v(-0.6, 0.8, 0.0)];
+    assert_eq!(corner_points(o, &ns, 1.0).len(), 6);
+}
+
+#[test]
 fn Offset3D__ShellsTheUnionMadeUpAreDropped() {
     let cube = |size: f64, x: f64| boxed([size; 3], x);
     let part = cube(10.0, 0.0);
