@@ -36,8 +36,11 @@ failed = False
 if not args.no_run:
     for old in work.glob("*.profraw"):
         old.unlink()
-    wrap = work / "rustc.sh"  # for the crates of the workspace alone
-    wrap.write_text('#!/bin/sh\nexec "$@" -Cinstrument-coverage -Zcoverage-options=branch\n')
+    # For the crates of the workspace alone. No shell script: dash drops variables with a `-` in the name,
+    # as in CARGO_BIN_EXE_openscad-rs-parser.
+    wrap = work / "rustc.py"
+    wrap.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                    "os.execvp(sys.argv[1], [*sys.argv[1:], '-Cinstrument-coverage', '-Zcoverage-options=branch'])\n")
     wrap.chmod(0o755)
     env = dict(os.environ, RUSTC_BOOTSTRAP="1", RUSTC_WORKSPACE_WRAPPER=str(wrap), CARGO_TARGET_DIR=str(work),
                LLVM_PROFILE_FILE=str(work / "%p-%4m.profraw"))
