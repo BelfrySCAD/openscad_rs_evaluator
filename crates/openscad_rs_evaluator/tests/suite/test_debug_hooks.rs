@@ -1,7 +1,9 @@
 //! Where a debugger is asked, what it sees there and what it can change.
 
 use crate::common::*;
+use crate::test_use::{Dir, FileRun};
 use openscad_rs_evaluator::debug_hooks::*;
+use openscad_rs_parser::get_ast_from_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -480,4 +482,20 @@ fn DebugHooks__ErrorAfterACallReturnsShowsTheCallersContext() {
     assert!(frames[0].locals.contains_key("top"));
     assert!(!frames[0].locals.contains_key("inner"));
     assert!(!frames[0].locals.contains_key("blockvar"));
+}
+
+#[test]
+fn Corners__ACallOnTheSameLineOfAnotherFileIsAPlaceOfItsOwn() {
+    let dir = Dir::new();
+    dir.write("lib.scad", "function f() = 1;\nmodule m(x = f()) { cube(x); }\n");
+    let main = dir.write("main.scad", "use <lib.scad>\nm();\n");
+    let (places, to) = shared();
+    let options = with_hook(move |s| {
+        to.borrow_mut().push((s.origin.ends_with("lib.scad"), s.line));
+        DebugAction::default()
+    });
+    let ast = get_ast_from_file(&main, false, true).unwrap();
+    FileRun::new(&ast, &main, options).run(true);
+    let places = places.take();
+    assert!(places.starts_with(&[(false, 2), (true, 2)]), "{places:?}");
 }

@@ -70,3 +70,10 @@ fn ReadPolicy__AHomeThatIsNoneOrEndsInASlash() {
         assert_ne!(script_read_refusal("/etc/hosts"), "");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn Corners__AProtectedPlaceItself() {
+    assert!(script_read_refusal("/etc").contains("protected location"));
+    assert_eq!(script_read_refusal("/"), "");
+}

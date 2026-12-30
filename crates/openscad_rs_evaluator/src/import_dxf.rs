@@ -503,3 +503,15 @@ pub fn load_dxf(path: &str, options: &DxfOptions) -> Load<DxfImport> {
     }
     Ok(DxfImport { contours: join_segments(&segments), warnings })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_code_is_a_whole_number() {
+        let codes = [" 10", "+7", "10x", "", "x", "é1", "99999999999999999999", "\t-99999999999999999999", "99999999999999999999x"];
+        let read = [Some(10), Some(7), None, None, None, None, Some(i64::MAX), Some(i64::MAX), None];
+        assert_eq!(codes.map(group_code), read);
+    }
+}

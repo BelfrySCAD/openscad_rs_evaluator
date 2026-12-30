@@ -238,3 +238,14 @@ pub fn written_settings(ctx: &EvalContext, segs: i32) -> Value {
 pub fn fn_segments_from_ctx(ctx: &EvalContext, r: f64, warn: impl FnMut(&str)) -> i32 {
     Discretizer::from_ctx(ctx, warn).circular(r, 360.0).unwrap_or(3)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_edges_have_no_pieces() {
+        assert!(pieces_for_target(&[], 5).is_empty());
+        assert_eq!(pieces_for_target(&[1.0, 3.0], 5), [1, 4]);
+    }
+}

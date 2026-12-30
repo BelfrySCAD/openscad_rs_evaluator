@@ -52,7 +52,7 @@ impl Evaluator {
         self.echo_line(&text);
     }
     pub(crate) fn warn_unexpected_builtin_args(&mut self, call: &Call) {
-        let Some(declared) = builtin_param_names(&self.call_name(call)) else { return };
+        let Some(declared) = always_some(builtin_param_names(&self.call_name(call))) else { return };
         self.warn_unexpected_args(declared, &call.arguments, builtin_positional_params(&call.name.name));
     }
 

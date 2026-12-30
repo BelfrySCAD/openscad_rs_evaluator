@@ -17,6 +17,9 @@ fn Corners__SyntaxErrorsNameWhatTheyMet() {
         ("x = €;", 5, "unexpected character '€'"),
         ("x = 😀;", 5, "unexpected character '😀'"),
         ("x = @;", 5, "unexpected character '@'"),
+        ("x = ,;", 5, "syntax error, unexpected \",\""),
+        ("x = [1 2];", 8, "syntax error, unexpected NUMBER, expecting ] or \",\""),
+        ("use \"foo\" >", 5, "syntax error, unexpected STRING, expecting ."),
         ("use <foo.scad", 13, "syntax error, unexpected end of file, expecting USE_INCLUDE_FILE"),
         ("x = 1; /* never closed", 8, "syntax error, unexpected /, expecting end of file"),
         ("x = \"abc\\", 9, "syntax error, unexpected end of file"),
@@ -24,6 +27,15 @@ fn Corners__SyntaxErrorsNameWhatTheyMet() {
         let caret = " ".repeat(column - 1);
         let want = format!("Syntax error in <string> at line 1, column {column}:\n{code}\n{caret}^\n{reason}");
         assert_eq!(error_of(code), want);
+    }
+    // the caret stands under it: a tab reaches to the next eighth column
+    let want = "Syntax error in <string> at line 1, column 5:\nx\t=\t€;\n                ^\nunexpected character '€'";
+    assert_eq!(error_of("x\t=\t€;"), want);
+    // text that is cut off in the middle of a character
+    for (code, column, byte) in [(&b"// \xe2\nx = 1;"[..], 4, "E2"), (b"// \xe2", 4, "E2"), (b"x = \xc3", 5, "C3")] {
+        let error = error_of(code);
+        assert!(error.starts_with(&format!("Syntax error in <string> at line 1, column {column}:")), "{error}");
+        assert!(error.ends_with(&format!("unexpected character '\\x{byte}'")), "{error}");
     }
 }
 
@@ -38,6 +50,48 @@ fn Corners__CommentsInRarePlaces() {
         ("cube();\n;\n// c\nsphere();\n", "cube();\n// c\nsphere();"),
         ("foo( // only\n 1);\n", "foo(\n    // only\n    1\n);"),
         ("x = [1, /*a*/ 2, // c\n 3];\n", "x = [\n        1,\n        /*a*/ 2,  // c\n        3\n    ];"),
+        ("x = [1, 2 // c\n];", "x = [\n        1,\n        2  // c\n    ];"),
+        ("/* a */ // b\nx=1;\n", "/* a */\nx = 1;"),
+        // a quote in the name of a file opens what looks like a string
+        ("use <a\"b.scad>\n// c\nx=1;\n", "use <a\"b.scad>\nx = 1;"),
+        ("use <a\"b.scad>\n// c\\", "use <a\"b.scad>"),
+        ("module m() {}\n\nx = 1;\n", "module m() {}\n\n\nx = 1;"),
+        ("function f() = 1;\n\n// c\ny = 1;\n", "function f() =\n    1;\n\n\n\n// c\ny = 1;"),
+    ] {
+        assert_eq!(printed(code), want, "{code}");
+    }
+}
+
+#[test]
+fn Corners__PartsThatTakeSeveralLines() {
+    let head = |inner: &str, body: &str| format!("x = [\n        for (\n{inner}\n        )\n            {body}\n    ];");
+    for (code, want) in [
+        ("x = profile_time(\"a\") undef;", "x = profile_time(\"a\")\nundef;".to_string()),
+        (
+            "x = [for (a = c ? 1 : 2) a];",
+            head("            a = c\n                ? 1\n                : 2", "a"),
+        ),
+        (
+            "x = [for (i = c ? 1 : 2; i < 3; i = i + 1) i];",
+            head("            i = c\n                ? 1\n                : 2;\n            i < 3;\n            i = i + 1", "i"),
+        ),
+        (
+            "x = [for (i = 0; i < 3; i = d ? 1 : 2) i];",
+            head("            i = 0;\n            i < 3;\n            i = d\n                ? 1\n                : 2", "i"),
+        ),
+        (
+            "x = [for (i = 0; i < len(\"a\nb\"); i = i + 1) i];",
+            head("            i = 0;\n            i < len(\"a\nb\");\n            i = i + 1", "i"),
+        ),
+        (
+            "x = [1, let(a=1) c ? 1 : 2];",
+            "x = [\n        1,\n        let(a = 1)\n        c\n            ? 1\n            : 2\n    ];".into(),
+        ),
+        ("for (i = c ? 1 : 2) cube(i);", "for (\n    i = c\n        ? 1\n        : 2\n)\n    cube(i);".into()),
+        (
+            "if (a) { cube(1); sphere(1); } else { cube(2); cube(3); }",
+            "if (a) {\n    cube(1);\n    sphere(1);\n} else {\n    cube(2);\n    cube(3);\n}".into(),
+        ),
     ] {
         assert_eq!(printed(code), want, "{code}");
     }
@@ -45,6 +99,8 @@ fn Corners__CommentsInRarePlaces() {
 
 #[test]
 fn Corners__NodesAsText() {
+    assert_eq!(parse_src("module m(a=undef, b=2) {}")[0].to_string(), "module m(a, b=2) {}");
+    assert!(NodeKind::CommentedExpr.is_expression());
     let ast = parse_src("module m() {}\ntranslate(1) { cube(); sphere(); }\n");
     assert_eq!(ast[0].to_string(), "module m() {}");
     assert_eq!(ast[1].to_string(), "translate(1) { cube() sphere() }");
@@ -74,6 +130,7 @@ fn Corners__SharedThings() {
     // comments and render expressions are inside the scope around them
     let ast = get_ast_from_string("v = render(convexity = /*c*/ 2) { cube(1); };", true, "<string>").unwrap();
     let tree = build_scopes(&ast);
+    assert!(build_scopes(&ast) != tree); // the same places in another tree
     let render = cast!(RenderExpression, cast!(Assignment, ast[0]).expr);
     let convexity = &cast!(NamedArgument, render.arguments[0]).expr;
     assert!(scope_of(&tree, &cast!(CommentedExpr, convexity).expr) == tree);
@@ -99,6 +156,10 @@ fn Corners__YamlScalars() {
     assert_eq!(value("\"a\\nb\""), "a\nb");
     assert_eq!(value("\"a\\\""), "a\\"); // ends inside an escape
     assert!(node("{}").is_err());
+    let x = parse_src("x = \"1a\";");
+    assert!(ast_to_yaml_string(&x, false).contains("val: \"1a\"\n"));
+    assert_eq!(ast_to_yaml_string(&[], true), "[]\n");
+    assert!(ast_from_yaml_string("- 1\n-\n").is_err());
     assert!(ast_from_yaml_string("").unwrap().is_empty());
 }
 
@@ -115,6 +176,22 @@ fn Corners__IncludesThatAreNone() {
     for same in ["include <>;\n", "include <lib.scad\n>", "included = 1234;\n"] {
         assert_eq!(spliced(same).unwrap(), same);
     }
+    let y = "y = 2;";
+    for (code, want) in [
+        ("include < lib.scad\t> x = i;", format!("{y} x = i;")),
+        ("q = 4/2; /* a*b */ include <lib.scad>", format!("q = 4/2; /* a*b */ {y}")),
+        ("s = \"a\\n\"; include <lib.scad>\nx = i", format!("s = \"a\\n\"; {y}x = i")),
+        ("s = \"\\\"\"; include <lib.scad>\n", format!("s = \"\\\"\"; {y}")),
+    ] {
+        assert_eq!(spliced(code).unwrap(), want);
+    }
+    let missing = spliced("include <none.scad>").unwrap_err().to_string();
+    assert_eq!(missing, format!("Included file 'none.scad' not found. Searched relative to: {main}"));
+    let mut two = SourceMap::new();
+    two.add_origin("a", "x = 1;");
+    two.add_origin("b", "y = 2;");
+    two.add_origin_at("c", "3", Insert { at: Some(10), replace_length: 1, ..Default::default() });
+    assert_eq!(two.get_combined_string(), "x = 1;y = 3;");
     // an apostrophe does not end a string
     assert_eq!(spliced("s = \"it's\"; include <lib.scad>\n").unwrap(), "s = \"it's\"; y = 2;");
 

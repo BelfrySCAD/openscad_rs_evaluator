@@ -46,8 +46,7 @@ fn text(source_path: &str, profile: &ProfileResult, sites: &[&CallSiteProfile]) 
     out += &format!("{kind:8} {name:24} {caller:24} {location:28} ");
     out += &format!("{:>6} {:>12} {:>14}\n", "calls", "self(s)", "cumulative(s)");
     for s in sites {
-        let origin = if s.call_origin.is_empty() { source_path } else { &s.call_origin };
-        let file = Path::new(origin).file_name().unwrap_or_default().to_string_lossy();
+        let file = Path::new(&s.call_origin).file_name().unwrap_or_default().to_string_lossy();
         let location = format!("{file}:{}:{}", s.call_line, s.call_column);
         let columns = [column(&s.kind, 8), column(&s.name, 24), column(&s.caller_name, 24), column(&location, 28)];
         out += &columns.join(" ");
@@ -67,8 +66,7 @@ fn csv(source_path: &str, profile: &ProfileResult, sites: &[&CallSiteProfile]) -
         profile.total_time, profile.resolve_time, profile.generate_time, profile.unattributed_time
     );
     for s in sites {
-        let origin = if s.call_origin.is_empty() { source_path } else { &s.call_origin };
-        out += &[&*s.kind, &s.name, &s.caller_name, origin].map(csv_field).join(",");
+        out += &[&*s.kind, &s.name, &s.caller_name, &s.call_origin].map(csv_field).join(",");
         out += &format!(",{},{},{}", s.call_line, s.call_column, s.call_count);
         out += &format!(",{:.6},{:.6}\n", s.self_time, s.cumulative_time);
     }

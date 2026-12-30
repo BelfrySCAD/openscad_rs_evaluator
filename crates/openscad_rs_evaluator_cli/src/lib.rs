@@ -80,7 +80,7 @@ fn param_signature(params: &[Typed<ParameterDeclaration>]) -> String {
     params.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 /// The functions and the modules, each by name.
-fn declarations(nodes: &[NodeRef], main_path: &str) -> [Vec<DeclInfo>; 2] {
+fn declarations(nodes: &[NodeRef]) -> [Vec<DeclInfo>; 2] {
     let mut all = [vec![], vec![]];
     for n in nodes {
         let (kind, name, params) = if let Some(d) = n.cast::<FunctionDeclaration>() {
@@ -90,11 +90,10 @@ fn declarations(nodes: &[NodeRef], main_path: &str) -> [Vec<DeclInfo>; 2] {
         } else {
             continue;
         };
-        let origin = if n.position.origin.is_empty() { main_path } else { &n.position.origin };
         all[kind].push(DeclInfo {
             name: name.to_string(),
             params: param_signature(params),
-            origin: origin.into(),
+            origin: n.position.origin.to_string(),
             line: n.position.line,
         });
     }
@@ -218,7 +217,7 @@ fn run(args: &Args, input: Input, out: Output, err: &mut dyn Write) -> Result<()
     let repl = args.debug.then(|| {
         let mut repl = DebugRepl::new(&args.input, input, out.clone());
         pause_on_interrupt(&repl.pause);
-        let [functions, modules] = declarations(&used.processed_nodes, &args.input);
+        let [functions, modules] = declarations(&used.processed_nodes);
         repl.set_declared_names(functions, modules);
         Rc::new(RefCell::new(repl))
     });

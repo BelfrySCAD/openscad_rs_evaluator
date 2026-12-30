@@ -124,11 +124,8 @@ impl RoofMesh {
         // Merging vertices a hair apart may fold or tilt a little.
         let near = |area: f64, floors: f64| (area - floors * self.area).abs() <= 1e-3 * self.area;
         let surface = body.surface_area() / (self.to_world * self.to_world);
-        if near(seen, 2.0) && (!all_at_45 || near(surface, 1.0 + 2f64.sqrt())) {
-            body
-        } else {
-            Solid::default()
-        }
+        let rises = !all_at_45 || near(surface, 1.0 + 2f64.sqrt());
+        if rises && near(seen, 2.0) { body } else { Solid::default() }
     }
 }
 
@@ -309,7 +306,7 @@ impl VoronoiRoof {
         for e in 0..self.half_edges.len() {
             let Some((i0, i1)) = self.ends(e).filter(|_| e <= self.half_edges[e].twin) else { continue };
             let (a, b) = (root(&mut parent, i0), root(&mut parent, i1));
-            if a == b || length_2(raw[i0].p - raw[i1].p) >= Self::TOLERANCE {
+            if length_2(raw[i0].p - raw[i1].p) >= Self::TOLERANCE {
                 continue;
             }
             // The corners of the outline stay, each by itself: the floor has them all.
@@ -344,12 +341,13 @@ impl VoronoiRoof {
     fn roof_vertex(&mut self, v: usize) -> usize {
         self.mesh.vertex(self.tops[v].p, self.tops[v].z)
     }
-    /// The roof's vertices along an edge; none if it is without end. A piece of a curved one turns by at
+    /// The roof's vertices along an edge. A piece of a curved one turns by at
     /// most twice $fa, seen from the corner, and is at most $fs long.
     fn path(&mut self, e: usize) -> Vec<usize> {
         let key = e.min(self.half_edges[e].twin);
         if !self.paths.contains_key(&key) {
-            let Some((v0, v1)) = self.ends(key) else { return vec![] };
+            // Only cells inside the outline ask, and it is all around them.
+            let Some((v0, v1)) = always_some(self.ends(key)) else { return vec![] };
             let mut path = vec![self.roof_vertex(v0)];
             if let Some(arc) = self.parabola(key) {
                 let by_angle = arc.sweep.abs() * 180.0 / PI / (2.0 * self.fa);
@@ -386,7 +384,8 @@ impl VoronoiRoof {
         let d = line.b - line.a;
         let mut n = Vec2::new(-d.y, d.x) / length_2(d);
         let mut h = dot2(focus - line.a, n);
-        if h < 0.0 {
+        // The inside, where every curve asked for is, is on the left of the line.
+        if never(h < 0.0) {
             (n, h) = (-n, -h);
         }
         if h < Self::TOLERANCE {
@@ -503,7 +502,7 @@ fn grid_contours(section: &Section) -> (Contours, f64) {
     let extent = polygons.iter().flatten().fold(0.0, |e, p| larger(larger(e, p.x.abs()), p.y.abs()));
     let exponent = (extent.to_bits() >> 52) as i32 - 1023;
     let to_grid = 2f64.powi(29 - exponent);
-    if extent == 0.0 || !extent.is_finite() || !to_grid.is_finite() {
+    if extent == 0.0 || !extent.is_finite() {
         return (vec![], 1.0);
     }
     let mut contours = vec![];
@@ -791,6 +790,28 @@ mod tests {
         assert!(mesh.triangles.is_empty());
         mesh.fill(&[vec![l[0], l[1], l[2], l[0]]], true);
         assert_eq!(mesh.triangles.into_iter().collect::<Vec<_>>(), [[0, 1, 2]]);
+    }
+    #[test]
+    fn a_roof_has_to_close_and_cover_the_floor_once_at_its_slope() {
+        let square = at(&[(0., 0.), (2., 0.), (2., 2.), (0., 2.)]);
+        // How often each side of a pyramid is there, and whether they have a peak each.
+        let pyramid = |height: f64, sides: usize, apart: bool| {
+            let mut mesh = RoofMesh::new(&vec![square.clone()], 1.0);
+            let floor: Vec<usize> = square.iter().map(|p| mesh.vertex(*p, 0.0)).collect();
+            mesh.fill(&[floor.clone()], false);
+            let peak = mesh.add_vertex(Vec2::new(1.0, 1.0), height);
+            for i in 0..sides {
+                let top = if apart { mesh.add_vertex(Vec2::new(1.0, 1.0), height) } else { peak };
+                mesh.triangle(floor[i], floor[(i + 1) % 4], top);
+            }
+            mesh
+        };
+        let volume = |m: RoofMesh, all_at_45| m.build(all_at_45).volume();
+        assert!((volume(pyramid(1.0, 4, false), true) - 4.0 / 3.0).abs() < 1e-12);
+        assert!((volume(pyramid(1.0, 4, true), true) - 4.0 / 3.0).abs() < 1e-12); // the peaks are made one
+        assert!((volume(pyramid(2.0, 4, false), false) - 8.0 / 3.0).abs() < 1e-12);
+        assert_eq!(volume(pyramid(2.0, 4, false), true), 0.0); // too steep
+        assert_eq!(volume(pyramid(1.0, 3, false), false), 0.0); // open
     }
     #[test]
     fn spikes_go() {

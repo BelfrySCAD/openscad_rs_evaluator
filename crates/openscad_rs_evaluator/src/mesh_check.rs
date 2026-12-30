@@ -362,7 +362,7 @@ fn face_outward<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>, tris: &mut
 fn rotated(f: Tri) -> Tri {
     if f[1] < f[0] && f[1] <= f[2] {
         [f[1], f[2], f[0]]
-    } else if f[2] < f[0] && f[2] <= f[1] {
+    } else if f[2] < f[0] {
         [f[2], f[0], f[1]]
     } else {
         f
@@ -529,7 +529,7 @@ pub fn strip_slivers<P: MeshPrecision, I: MeshIndex>(mesh: &MeshGLP<P, I>) -> (M
 /// welds equal points only.
 pub fn weld_points<T: MeshPrecision>(data: &[T], n: usize, stride: usize, tolerance: f64) -> Vec<usize> {
     const NEAR: f64 = 1.0 / 64.0;
-    let exact = tolerance.is_nan() || tolerance <= 0.0;
+    let exact = !(tolerance > 0.0);
     let inv = if exact { 0.0 } else { 1.0 / tolerance };
     let point = |i: usize| [0, 1, 2].map(|a| data[i * stride + a]);
 
@@ -549,7 +549,7 @@ pub fn weld_points<T: MeshPrecision>(data: &[T], n: usize, stride: usize, tolera
         let scaled = point(i).map(|c| c.to_f64() * inv);
         // Too far out for its cell to have a number (or NaN): doubles are sparser than cells there,
         // so it welds to its equals only. Its bits are no number a nearer cell has.
-        let far = scaled.map(|s| s.is_nan() || s.abs() >= (1u64 << 60) as f64);
+        let far = scaled.map(|s| !(s.abs() < (1u64 << 60) as f64));
         let key = [0, 1, 2].map(|a| if far[a] { scaled[a].to_bits() as i64 } else { scaled[a].round() as i64 });
         let lean = [0, 1, 2].map(|a| {
             if far[a] {

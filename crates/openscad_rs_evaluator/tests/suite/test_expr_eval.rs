@@ -393,7 +393,7 @@ fn ExprEvalTernary__OnlyChosenBranchEvaluates() {
 fn ExprEvalRanges__StartStepEnd() {
     let mut ev = Evaluator::default();
     let v = ev_expr("[2:3:11]", &mut ev);
-    let r = v.as_range().unwrap();
+    let Value::Range(r) = v else { panic!("{v:?}") };
     assert_double_eq!(r.start, 2.0);
     assert_double_eq!(r.step, 3.0);
     assert_double_eq!(r.end, 11.0);
@@ -403,7 +403,7 @@ fn ExprEvalRanges__StartStepEnd() {
 fn ExprEvalRanges__DefaultStepIsOne() {
     let mut ev = Evaluator::default();
     let v = ev_expr("[1:5]", &mut ev);
-    let r = v.as_range().unwrap();
+    let Value::Range(r) = v else { panic!("{v:?}") };
     assert_double_eq!(r.step, 1.0);
 }
 

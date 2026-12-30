@@ -1,5 +1,6 @@
 //! The parse entry points: strings, files, includes, the library search, the shared file cache.
 
+use crate::always::always;
 use crate::ast::*;
 use crate::comments::attach_comments;
 use crate::grammar::{self, SyntaxError};
@@ -140,7 +141,8 @@ fn own_binary() -> Option<String> {
     // SAFETY: the address is this function's own, and `info` outlives the call. dladdr's name
     // points into the loader's tables, valid while this image is loaded.
     unsafe {
-        let known = libc::dladdr(own_binary as *const libc::c_void, &mut info) != 0 && !info.dli_fname.is_null();
+        // This function is in a loaded file, and that has a name.
+        let known = always(libc::dladdr(own_binary as *const libc::c_void, &mut info) != 0 && !info.dli_fname.is_null());
         known.then(|| std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy().into_owned())
     }
 }

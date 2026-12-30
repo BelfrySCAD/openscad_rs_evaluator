@@ -114,6 +114,7 @@ mod tests {
         assert!(load("deep", &nested(1000)).is_ok());
         assert_eq!(load("deeper", &nested(1001)).unwrap_err(), "a list or object nested more than 1000 levels deep");
         assert!(load("deepest", &"[".repeat(5_000_000)).is_err());
+        assert!(load("cut", "[1,").unwrap_err().starts_with("EOF"));
     }
     #[test]
     fn the_library_can_say_what_it_expected() {

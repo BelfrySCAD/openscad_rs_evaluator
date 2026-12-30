@@ -195,7 +195,7 @@ fn find_valid_includes(code: &str) -> Vec<(i32, i32, String)> {
             if ch == b'"' || ch == b'\'' {
                 match in_string {
                     None => in_string = Some(ch),
-                    Some(q) if q == ch && i > 0 && c[i - 1] != b'\\' => in_string = None,
+                    Some(q) if q == ch => in_string = None,
                     _ => {}
                 }
             } else if in_string.is_some() && ch == b'\\' && next == in_string {
@@ -219,8 +219,8 @@ fn find_valid_includes(code: &str) -> Vec<(i32, i32, String)> {
                 i += 1;
             }
         }
-        let word_before = i > 0 && i <= n && (c[i - 1].is_ascii_alphanumeric() || c[i - 1] == b'_');
-        if in_string.is_none() && !in_line && !in_block && ch == b'i' && i + 8 < n && c[i..].starts_with(b"include") && !word_before {
+        let word_before = i > 0 && (c[i - 1].is_ascii_alphanumeric() || c[i - 1] == b'_');
+        if in_string.is_none() && !in_line && !in_block && ch == b'i' && c[i..].starts_with(b"include") && !word_before {
             let open = i + 7 + c[i + 7..].iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')).count();
             if c.get(open) == Some(&b'<') {
                 let close = c[open + 1..].iter().position(|c| matches!(c, b'>' | b'\n')).map(|k| open + 1 + k);

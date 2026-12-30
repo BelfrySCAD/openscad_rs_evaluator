@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A Rust port of `openscad_cpp_evaluator` 1.78.0 (commit `fa80d39`) and `openscad_cpp_parser`
+A Rust port of `openscad_cpp_evaluator` 1.78.0 (commit `03a162e`) and `openscad_cpp_parser`
 (commit `207b98e`). `README.md` has the layout and the commands.
 
 ## Rules
@@ -10,10 +10,15 @@ A Rust port of `openscad_cpp_evaluator` 1.78.0 (commit `fa80d39`) and `openscad_
 - The version number is the C++ one it matches, as scripts read it from `$_BELFRYSCAD`: `Cargo.toml`,
   `pyproject.toml`, `Cargo.lock` and the first line of this file.
 - Every C++ test has a Rust test of the same name: `TEST(Suite, Name)` is `Suite__Name` in the file
-  of the same name in `tests/suite/`. Never loosen one to make it pass.
+  of the same name in `tests/suite/`, or in `src/` if it needs private parts. Never loosen one to make it
+  pass.
 - Tests that are only in Rust are `Corners__*`, `Cli__*`, `OddFonts__*` and the ones inside `src/`. What
   they expect is what the C++ program says. `ODD_FONTS_KEEP=DIR` keeps the made-up fonts, to run C++ on
   them with `OPENSCAD_FONT_PATH=DIR`.
+- Every branch has a test: `tools/coverage.py` lists the outcomes that none takes, and the aim is 100%.
+  A check that nothing can trip is marked with `always()`, `never()` or `always_some()` (`always.rs` of
+  the parser), its reason beside it. A mark is a claim: a debug build panics where it is false, so the
+  tests check it. A dead check that guards nothing goes, and what is merely hard to reach gets a test.
 - No C or C++ dependency.
 
 - **Do not read OpenSCAD's source.** It is GPL and this is MIT. Work from what the program does, its
@@ -63,12 +68,13 @@ A Rust port of `openscad_cpp_evaluator` 1.78.0 (commit `fa80d39`) and `openscad_
 - `surface()` of a JPEG: heights differ by up to 1.7 of 100, as the decoder is another one.
 - `text()` does not read a font file that is a bare CFF table or a Bitstream PFR. C++ does.
 - `surface()` refuses a PNG with a wrong checksum. C++ reads it.
+- `surface()` of a BMP of no width or height warns. C++ draws nothing and does not say so.
 - A string is always valid UTF-8: a byte of a source that is not becomes U+FFFD when it is read. So `ord()`
   gives 65533 where C++ warns.
 - These C++ tests have no Rust test, as what they test cannot be here:
   - A list, object or function is never null: `BcovApi__AProductOfNullListsSaysWhatWasMultiplied`,
     `BcovApi__NullFunctionValuesAreNoFunctions`, `BcovApi__NullListsAndObjectsReadAsEmpty`,
-    `BcovCache__ANullListOrObjectIsKeyedAsAnEmptyOne`, `BcovFunctions__ANullListObjectOrFunctionIsNotOne`,
+    `BcovApi__ANullListIsNoColor`, `BcovCache__ANullListOrObjectIsKeyedAsAnEmptyOne`, `BcovFunctions__ANullListObjectOrFunctionIsNotOne`,
     `BcovValues__ANullPointerIsNeverFollowed`, `OscEqual__ANullListOrObjectEqualsNothing`.
   - Strings are valid UTF-8: `BcovFunctions__OrdOfACharacterCutShortIsUndef`,
     `BuiltinArgDiagnostics__OrdRejectsInvalidUtf8`.

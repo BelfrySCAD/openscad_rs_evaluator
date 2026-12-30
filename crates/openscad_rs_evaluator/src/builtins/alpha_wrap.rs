@@ -370,6 +370,7 @@ impl Wrapper<'_> {
         }
         for &c in &cavity {
             self.cells[c].alive = false;
+            self.cells[c].outside = true; // no part of the skin
             self.free.push(c);
         }
         let mut made = vec![];
@@ -411,7 +412,8 @@ impl Wrapper<'_> {
         let normal = cross(b, d);
         let o = (cross(normal, b) * dot(d, d) + cross(d, normal) * dot(b, b)) * (1.0 / (2.0 * dot(normal, normal)));
         let (centre, r2) = (a + o, dot(o, o));
-        let Some(nb) = cell.n[f].map(|n| &self.cells[n]) else { return r2 };
+        // push_gates_of() has seen that there is one.
+        let Some(nb) = always_some(cell.n[f].map(|n| &self.cells[n])) else { return r2 };
         let along = nb.centre - cell.centre;
         let s = dot(centre - cell.centre, along) / dot(along, along).max(1e-300);
         if (0.0..=1.0).contains(&s) {
@@ -450,8 +452,8 @@ impl Wrapper<'_> {
         let eps = (self.offset * 1e-6).max(PRECISION).max(way * 3e-16); // no less than what moves the point on
         let mut s = 0.0;
         for _ in 0..100_000 {
-            if s > way || s.is_nan() {
-                break;
+            if !(s <= way) {
+                break; // NaN too
             }
             let p = a + d * s;
             let gap = self.oracle.dist(p) - self.offset;
@@ -515,7 +517,8 @@ impl Wrapper<'_> {
                 ev.check_cancel()?;
             }
             let from = &self.cells[g.cell];
-            if !from.alive || from.generation != g.generation || !from.outside {
+            // A cell that was outside when its gate was queued stays that until it dies.
+            if !from.alive || from.generation != g.generation || never(!from.outside) {
                 continue;
             }
             let Some(into) = from.n[g.face].filter(|n| !self.cells[*n].outside && !self.cells[*n].infinite) else {
@@ -553,7 +556,7 @@ impl Wrapper<'_> {
     fn skin(&self) -> MeshGL64 {
         let mut mesh = MeshGL64 { num_prop: 3, ..Default::default() };
         let mut index: HashMap<usize, u64> = HashMap::new();
-        for c in self.cells.iter().filter(|c| c.alive && !c.outside) {
+        for c in self.cells.iter().filter(|c| !c.outside) {
             for f in (0..4).filter(|f| c.n[*f].is_none_or(|nb| self.cells[nb].outside)) {
                 let mut r = [0; 3];
                 (0..4).filter(|i| *i != f).zip(&mut r).for_each(|(i, r)| *r = c.v[i]);
@@ -641,7 +644,7 @@ pub fn generate_alpha_wrap(
     let mut flat = false;
     let mut out = vec![];
     for b in &bodies {
-        if b.role != BodyRole::Normal || (b.body.is_none() && b.raw_mesh.is_none()) {
+        if b.role != BodyRole::Normal || b.body.is_none() {
             flat |= b.role == BodyRole::Normal && b.section.is_some();
             out.push(b.clone());
             continue;

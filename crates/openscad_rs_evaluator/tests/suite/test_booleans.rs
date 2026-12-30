@@ -465,6 +465,18 @@ fn PolyhedronFaces__FacesTooLargeForSinglePrecisionAreSplit() {
 }
 
 #[test]
+fn PolyhedronFaces__AFaceAFewFloatStepsWideIsDrawn() {
+    // Between 4 and the float below it: the sweep's margin rounded away, and it never came to an end.
+    let e = eval_src(
+        "p = [[4-pow(2,-22),4,0],[8,4,0],[8,4-pow(2,-22),0],[0,4,0],[2,3,5]];
+        polyhedron(p, [[3,2,1,0],[4,0,1],[4,1,2],[4,2,3],[4,3,0]]);",
+    );
+    assert_eq!(e.bodies.len(), 1);
+    assert!(!e.bodies[0].is_display_only());
+    assert_eq!(e.bodies[0].solid().num_tri(), 6);
+}
+
+#[test]
 fn PolyhedronFaces__AThinFaceFarFromTheOriginKeepsItsSide() {
     // Tetrahedra with one edge split into a face 1e-12 wide, which the tessellator cannot cover.
     // |det| / 6, as OpenSCAD has it.
@@ -2551,13 +2563,16 @@ fn Union2dColor__AColourComesBackAfterAnother() {
 // One statement with two colours: it covers what came before it, not itself.
 #[test]
 fn Union2dColor__AStatementOfTwoColoursCoversWhatCameBefore() {
-    let e = eval_src(
-        "union() { color(\"red\") square(10);
-        for (i=[0, 1]) color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }",
-    );
-    let parts = coloured_areas(&e.bodies);
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0].0, RED);
-    assert_near!(parts[0].1, 50.0 + 100.0, 1e-6);
-    assert_near!(parts[1].1, 100.0, 1e-6);
+    // Whichever of the two comes first.
+    for order in ["[0, 1]", "[1, 0]"] {
+        let e = eval_src(&format!(
+            "union() {{ color(\"red\") square(10);
+            for (i={order}) color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }}"
+        ));
+        let parts = coloured_areas(&e.bodies);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].0, RED);
+        assert_near!(parts[0].1, 50.0 + 100.0, 1e-6);
+        assert_near!(parts[1].1, 100.0, 1e-6);
+    }
 }

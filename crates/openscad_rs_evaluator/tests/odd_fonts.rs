@@ -4,6 +4,7 @@
 
 use openscad_rs_evaluator::eval_context::EvalContext;
 use openscad_rs_evaluator::evaluator::{EvalOptions, Evaluator};
+use openscad_rs_evaluator::host::{list_fonts, Data};
 use openscad_rs_parser::{build_scopes, get_ast_from_string};
 use std::cell::RefCell;
 use std::path::Path;
@@ -42,6 +43,8 @@ struct Font {
     /// (platform, encoding, language) of the names.
     names: [i32; 3],
     units: i32,
+    /// How far the cubic glyphs are moved down.
+    down: i32,
 }
 impl Font {
     fn tables(&self) -> Vec<Table> {
@@ -65,8 +68,8 @@ impl Font {
         };
         let mut name = u16s(&[0, 1, 18, platform, encoding, language, 1, text.len() as i32, 0]);
         name.extend(text);
-        // Format 4: A to D are the glyphs 1 to 4.
-        let cmap = u16s(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 68, 0xFFFF, 0, 65, 0xFFFF, -64, 1, 0, 0]);
+        // Format 4: A to D are the glyphs 1 to 4, and E one that is not there.
+        let cmap = u16s(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 69, 0xFFFF, 0, 65, 0xFFFF, -64, 1, 0, 0]);
         let mut out = vec![
             (b"head", head),
             (b"hhea", hhea),
@@ -83,6 +86,13 @@ impl Font {
             out.extend([(b"vhea", vhea), (b"vmtx", u16s(&[900, 50, 800, 60, 70, 80, 90]))]);
         }
         out
+    }
+    /// No shapes, but these tables.
+    fn without_shapes(&self, more: &[Table]) -> Vec<u8> {
+        let mut tables = self.tables();
+        tables.push((b"maxp", u16s(&[0, 0x5000, GLYPHS])));
+        tables.extend_from_slice(more);
+        sfnt(b"\0\x01\0\0", &tables)
     }
     /// Quadratic curves.
     fn truetype(&self) -> Vec<u8> {
@@ -144,12 +154,12 @@ impl Font {
         const CURVE: u8 = 8;
         let glyphs = [
             glyph(&[]),
-            glyph(&[(&[0, 0], MOVE), (&[700, 0], LINE), (&[0, 400, -300, 700, -400, 700], CURVE)]),
+            glyph(&[(&[0, -self.down], MOVE), (&[700, 0], LINE), (&[0, 400, -300, 700, -400, 700], CURVE)]),
             // All of it under the line, and its last curve ends where it began.
-            glyph(&[(&[0, -100], MOVE), (&[0, -300], LINE), (&[600, 0], LINE), (&[0, 200, -300, 300, -300, 0], CURVE)]),
-            glyph(&[(&[0, 700], MOVE), (&[700, 0], LINE), (&[0, -700], LINE)]),
+            glyph(&[(&[0, -100 - self.down], MOVE), (&[0, -300], LINE), (&[600, 0], LINE), (&[0, 200, -300, 300, -300, 0], CURVE)]),
+            glyph(&[(&[0, 700 - self.down], MOVE), (&[700, 0], LINE), (&[0, -700], LINE)]),
             // Has points, but no width.
-            glyph(&[(&[0, 0], MOVE), (&[0, 300], LINE), (&[0, 200], LINE)]),
+            glyph(&[(&[0, -self.down], MOVE), (&[0, 300], LINE), (&[0, 200], LINE)]),
         ];
         let (names, strings, routines) = (index(&[b"Odd".to_vec()]), index(&[]), index(&[]));
         let long = |n: usize| [vec![29], u32s(&[n as u32])].concat();
@@ -169,6 +179,7 @@ fn write_fonts(dir: &Path) {
         vertical: false,
         names: [3, 1, 0x409],
         units: UNITS,
+        down: 0,
     };
     let save = |name: &str, data: Vec<u8>| std::fs::write(dir.join(name), data).unwrap();
     save("quad.ttf", font("Odd Quad").truetype());
@@ -178,7 +189,22 @@ fn write_fonts(dir: &Path) {
     save("mac.ttf", Font { names: [1, 0, 1], ..font("Odd Mac") }.truetype());
     save("cubic.otf", font("Odd Cubic").cff());
     save("cubicv.otf", Font { vertical: true, ..font("Odd Cubic V") }.cff());
+    save("line.ttf", Font { heights: [[0, -200], [700, -300], [900, 100]], ..font("Odd Line") }.truetype());
+    save("typoline.ttf", Font { heights: [[0, 0], [0, -300], [900, 100]], ..font("Odd Typo Line") }.truetype());
+    // A reaches up to the line, and the others stay under it.
+    save("low.otf", Font { down: 1800, ..font("Odd Low") }.cff());
+    // Glyphs with nothing in them.
+    let places: Table = (b"loca", vec![0; 2 * (GLYPHS as usize + 1)]);
+    save("empty.ttf", font("Odd Empty").without_shapes(&[places.clone()]));
+    // No glyphs, or only pictures of them: of 10 pixels, by the list of the sizes.
+    save("bare.ttf", font("Odd Bare").without_shapes(&[]));
+    let mut sizes = u16s(&[2, 0, 0, 1]);
+    sizes.resize(8 + 44, 0);
+    sizes.extend([10, 10, 1, 1]);
+    save("eblc.ttf", font("Odd Bitmaps").without_shapes(&[places.clone(), (b"EBLC", sizes.clone()), (b"EBDT", u16s(&[2, 0]))]));
+    save("bloc.ttf", font("Odd Old Bitmaps").without_shapes(&[places, (b"bloc", sizes), (b"bdat", u16s(&[2, 0]))]));
     // None of these is a font.
+    save("tiny.ttf", b"\0\x01\0\0".to_vec());
     save("units.ttf", Font { units: 5, ..font("Odd Units") }.truetype());
     save("junk.ttf", b"there is no font in here".to_vec());
     save("many.ttc", [&b"ttcf"[..], &u32s(&[0x10000, 9999, 0, 0, 0])].concat());
@@ -203,10 +229,30 @@ fn OddFonts__AreReadAsInCpp() {
     // Before any other thread of this program is there to read it.
     std::env::set_var("OPENSCAD_FONT_PATH", &dir);
     let code = include_str!("odd_fonts.scad");
+    #[cfg(unix)]
+    let locked = {
+        // What cannot be read is passed over.
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let locked = [dir.join("locked"), dir.join("locked.ttf")];
+        std::fs::create_dir(&locked[0]).unwrap();
+        std::fs::copy(dir.join("quad.ttf"), &locked[1]).unwrap();
+        symlink(dir.join("nothing"), dir.join("nowhere.ttf")).unwrap();
+        locked.iter().for_each(|p| std::fs::set_permissions(p, PermissionsExt::from_mode(0)).unwrap());
+        locked
+    };
     let said = says(code);
+    let Data::List(fonts) = list_fonts() else { unreachable!() };
+    let specs = fonts.iter().map(|f| match f {
+        Data::Dict(font) => font.iter().find_map(|(k, v)| if let (true, Data::Str(s)) = (k == "spec", v) { Some(s.to_string()) } else { None }),
+        _ => None,
+    });
+    let odd: Vec<String> = specs.flatten().filter(|s| s.starts_with("Odd Q")).collect();
+    #[cfg(unix)]
+    std::fs::set_permissions(&locked[0], std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     if let Some(keep) = std::env::var_os("ODD_FONTS_KEEP") {
         write_fonts(Path::new(&keep)); // to run C++ on them
     }
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(said.join("\n") + "\n", include_str!("odd_fonts.txt"));
+    assert_eq!(odd, ["Odd Quad", "Odd Quad V"]); // without a style to name
 }

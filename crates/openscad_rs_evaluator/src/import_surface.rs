@@ -108,3 +108,18 @@ pub fn load_surface(path: &str, invert: bool) -> SurfaceData {
     };
     result.unwrap_or_else(|warning| SurfaceData { warnings: vec![warning], ..Default::default() })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_of_a_size_that_cannot_be_is_refused() {
+        // 2^25 x 1 pixels, by its header.
+        let wide = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x02\x00\x00\x00\x00\x00\x00\x01\x08\x00\x00\x00\x00\xb5\xe0E \x00\x00\x00\x00IDAT5\xaf\x06\x1e\x00\x00\x00\x00IEND\xaeB`\x82";
+        let empty = b"GIF89a\x00\x00\x00\x00\x00\x00\x00;";
+        for bytes in [&wide[..], empty] {
+            assert_eq!(read_image("a", bytes, false).err().unwrap(), "Can't read PNG image 'a'");
+        }
+    }
+}

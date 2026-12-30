@@ -240,7 +240,7 @@ impl<'a> Lexer<'a> {
             }
             if self.want_file {
                 match s.iter().position(|c| *c == b'>') {
-                    Some(end) if s[0] == b'<' => {
+                    Some(end) => { // the keyword saw the `<`
                         self.want_file = false;
                         let path = text(&self.take(end + 1)[1..end]);
                         return self.token(USE_INCLUDE_FILE, Text::Str(path));

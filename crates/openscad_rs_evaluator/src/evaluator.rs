@@ -715,7 +715,7 @@ impl Evaluator {
                 NodeData::ModuleDeclaration(m) => &m.name.name,
                 _ => continue,
             };
-            if name.is_empty() || name.starts_with('$') || (!privates && name.starts_with('_')) {
+            if name.starts_with('$') || (!privates && name.starts_with('_')) {
                 continue;
             }
             let cell = self.scopes.clone();
@@ -807,9 +807,8 @@ impl Evaluator {
             }
             (K::AdditionOp, ..) => vec_add(a, b)?,
             (K::SubtractionOp, ..) => vec_sub(a, b)?,
-            (K::MultiplicationOp, Value::List(_), Value::List(_)) => match matmul(a, b) {
+            (K::MultiplicationOp, Value::List(a), Value::List(b)) => match matmul(a, b) {
                 Ok(v) => v,
-                Err(text) if text.is_empty() => Value::Undef,
                 Err(text) => {
                     self.warn(&text, pos);
                     return Ok(Value::Undef);
@@ -909,7 +908,7 @@ impl Evaluator {
     pub(crate) fn intern_call_chain(&mut self) -> Option<u32> {
         let mut parent = None;
         for f in &self.call_stack {
-            let Some(site) = &f.call else { continue };
+            let Some(site) = always_some(f.call.as_ref()) else { continue }; // a script's call is in the script
             let chains = &mut self.call_chains;
             let at = *self.chain_index.entry((parent, key(site))).or_insert_with(|| {
                 chains.push(CallChainEntry { site: site.clone(), parent, is_module: f.kind == FrameKind::Module });

@@ -6,6 +6,7 @@
 
 use crate::geom::*;
 use manifold_rust::linalg::{max3, min3};
+use openscad_rs_parser::never;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -70,15 +71,11 @@ impl Part {
                 moved_from.insert(key(to), was);
             }
         }
-        if move_to.is_empty() {
-            return solid.clone();
-        }
-        let grown = solid.warp(|p| {
+        solid.warp(|p| {
             if let Some(to) = move_to.get(&key((*p).into())) {
                 *p = (*to).into();
             }
-        });
-        if grown.status() == MeshError::NoError { grown.into() } else { solid.clone() }
+        }).into()
     }
 }
 fn point_of(mesh: &MeshGL64, v: usize) -> Point {
@@ -306,7 +303,8 @@ pub fn union_welded(mut parts: Vec<Solid>) -> Solid {
     drop(out);
     let undo = restore(&mut mesh, &moved_from, &BoxIndex::new(whole, meets, 100.0 * eps));
     let restored = Solid::from_mesh64(&mesh);
-    if restored.status() != MeshError::NoError {
+    // Which triangles share which edges does not change with where the vertices are.
+    if never(restored.status() != MeshError::NoError) {
         undo.into_iter().for_each(|(v, was)| set_point(&mut mesh, v, was));
         return Solid::from_mesh64(&mesh);
     }

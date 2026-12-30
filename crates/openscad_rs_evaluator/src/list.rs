@@ -70,7 +70,8 @@ impl List {
         }
         let (buf, n, k) = (&self.buf, self.len as usize, extra.len());
         let end = self.start as usize + n;
-        if end == buf.used.get() && buf.capacity - end >= k && end + k <= u32::MAX as usize {
+        let room = buf.capacity.min(u32::MAX as usize) - end;
+        if end == buf.used.get() && room >= k {
             for (i, x) in extra.into_iter().enumerate() {
                 // SAFETY: slots end.. are inside the allocation and past every view.
                 unsafe { buf.slots.add(end + i).write(x) };
@@ -205,7 +206,7 @@ impl ListBuilder {
     }
     pub fn append_each(&mut self, v: &Value) {
         if let Value::List(l) = v {
-            if self.seed.is_none() && self.rest.is_empty() && self.tail.is_none() {
+            if self.seed.is_none() && self.rest.is_empty() {
                 self.seed = Some(l.clone());
                 return;
             }
@@ -234,5 +235,24 @@ impl ListBuilder {
             Some(tail) => tail.prepend(rest),
             None => List::new(rest),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_of_one_buffer_are_the_same_only_if_they_are_the_same_run() {
+        let one = |x: f64| vec![Value::Num(x)];
+        let l = List::new(one(1.0));
+        assert!(l.same(&l.clone()) && !l.same(&List::new(one(1.0))));
+        let longer = l.append(one(2.0)); // a copy, with room
+        assert!(!longer.same(&longer.append(one(3.0))));
+        let longer = l.prepend(one(0.0));
+        assert!(!longer.same(&longer.prepend(one(-1.0)).prepend(one(-2.0))));
+        let room = l.prepend(one(0.0)).prepend(one(-1.0));
+        let more = room.prepend(one(-2.0));
+        assert!(Rc::ptr_eq(&room.buf, &more.buf) && !room.same(&more));
     }
 }

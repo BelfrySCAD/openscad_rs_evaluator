@@ -33,7 +33,7 @@ pub fn parent_path(path: &str) -> String {
         Some(i) => {
             let dir = path[..i].trim_end_matches(is_sep);
             // The root itself, or that of a drive: `C:` alone is the current directory there.
-            if dir.is_empty() || dir.len() == drive(path) { path[..dir.len() + 1].into() } else { dir.into() }
+            if dir.len() == drive(path) { path[..dir.len() + 1].into() } else { dir.into() }
         }
     }
 }
@@ -52,7 +52,7 @@ pub fn lexically_normal(path: &str) -> String {
     let (drive, path) = path.split_at(drive(path));
     let rooted = path.starts_with(is_sep);
     // `//server/share`: Windows needs both.
-    let shared = cfg!(windows) && drive.is_empty() && path.len() > 1 && path[1..].starts_with(is_sep);
+    let shared = cfg!(windows) && drive.is_empty() && rooted && path[1..].starts_with(is_sep);
     let mut parts: Vec<&str> = vec![];
     let mut dir = false; // the result names a directory: it ends in `/`
     for part in path.split(is_sep) {
@@ -70,7 +70,7 @@ pub fn lexically_normal(path: &str) -> String {
             _ => parts.push(part),
         }
     }
-    let mut out = format!("{drive}{}", if shared && rooted { "//" } else if rooted { "/" } else { "" });
+    let mut out = format!("{drive}{}", if cfg!(windows) && shared { "//" } else if rooted { "/" } else { "" });
     out += &parts.join("/");
     if out.is_empty() {
         return ".".into();
@@ -137,7 +137,7 @@ mod tests {
     fn normal_paths() {
         for (a, b) in [
             ("/a/./b/../c", "/a/c"), ("/..", "/"), ("a/..", "."), ("a/b/", "a/b/"), ("/a/b/.", "/a/b/"),
-            ("../x", "../x"), ("/a/b/..", "/a/"), ("a//b", "a/b"), ("", ""), ("../../x", "../../x"),
+            ("../x", "../x"), ("/a/b/..", "/a/"), ("a//b", "a/b"), ("", ""), ("../../x", "../../x"), ("a/../..", ".."),
         ] {
             assert_eq!(lexically_normal(a), b, "{a}");
         }

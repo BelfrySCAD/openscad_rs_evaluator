@@ -27,6 +27,8 @@
 //! advertising or otherwise to promote the sale, use or other dealings in this Software without
 //! prior written authorization from Silicon Graphics, Inc.
 
+use openscad_rs_parser::{always, never};
+
 /// The triangles of a closed outline, as indices into `points`. Those with a corner that is not in
 /// `points`, where the outline crosses itself, are left out. `None` when there are too many
 /// crossings.
@@ -838,10 +840,11 @@ impl Sweep {
         s.remove_degenerate_edges();
         let list = s.mesh.vert_list();
         s.queue = Queue::new(&mut s.mesh.verts, list);
-        // An edge below everything and one above.
+        // An edge below everything and one above. The margin must be one that rounding does not take away.
         let margin = |i: usize| {
             let size = f64::from(max[i] - min[i]);
-            if size > 0.0 { size } else { 0.01 }
+            let least = 1e-6 * f64::from(max[i].abs().max(min[i].abs()));
+            if size > least { size } else if least > 0.0 { least } else { 0.01 }
         };
         let low = |i: usize| (f64::from(min[i]) - margin(i)) as f32;
         let high = |i: usize| (f64::from(max[i]) + margin(i)) as f32;
@@ -954,7 +957,8 @@ impl Sweep {
     fn finish_left_regions(&mut self, first: usize, last: usize) -> usize {
         let mut prev = first;
         let mut e_prev = self.up(first);
-        while prev != last {
+        // It ends at a region whose edge begins elsewhere, which comes first.
+        while always(prev != last) {
             self.regions[prev].fix_upper = false;
             let r = self.below(prev);
             let mut e = self.up(r);
@@ -1267,11 +1271,12 @@ impl Sweep {
         let v_edge = self.mesh.verts[v].edge;
         // From the lowest region up.
         let mut up = self.above(NO_REGION);
-        while up != NO_REGION && !self.edge_leq(v_edge ^ 1, self.up(up)) {
+        while always(up != NO_REGION) && !self.edge_leq(v_edge ^ 1, self.up(up)) {
             up = self.above(up);
         }
         let lo = self.below(up);
-        if up == NO_REGION || lo == NO_REGION {
+        // Every vertex is between the edges that new() put round all.
+        if never(up == NO_REGION || lo == NO_REGION) {
             return Some(());
         }
         let (e_up, e_lo) = (self.up(up), self.up(lo));
@@ -1323,19 +1328,15 @@ impl Sweep {
         while e != 0 {
             let mut next = m.edges[e].next;
             let mut lnext = m.lnext(e);
-            if m.org_at(e) == m.dst_at(e) && m.lnext(lnext) != e {
+            // The outline has three points or more, and a loop of two is gone at once.
+            if m.org_at(e) == m.dst_at(e) && always(m.lnext(lnext) != e) {
                 m.splice(lnext, e);
                 m.delete(e);
                 e = lnext;
                 lnext = m.lnext(e);
             }
             if m.lnext(lnext) == e {
-                if lnext != e {
-                    if lnext & !1 == next & !1 {
-                        next = m.edges[next].next;
-                    }
-                    m.delete(lnext);
-                }
+                m.delete(lnext); // the one before `e`, so not `next`
                 if e & !1 == next & !1 {
                     next = m.edges[next].next;
                 }

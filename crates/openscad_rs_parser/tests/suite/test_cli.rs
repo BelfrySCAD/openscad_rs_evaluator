@@ -25,7 +25,7 @@ fn ParserCli__WritesJsonYamlOrSource() {
     let ast = parse_src(code);
     let with_comments = get_ast_from_string(code, true, "<string>").unwrap();
     assert_eq!(run(&[], code), (0, ast_to_json_string(&ast, true, 4) + "\n", String::new()));
-    assert_eq!(run(&["-j", "--indent", "1", "-"], code).1, ast_to_json_string(&ast, true, 1) + "\n");
+    assert_eq!(run(&["-j", "-j", "--indent", "1", "-"], code).1, ast_to_json_string(&ast, true, 1) + "\n");
     assert_eq!(run(&["-C"], code).1, ast_to_json_string(&with_comments, true, 4) + "\n");
     assert_eq!(run(&["--yaml"], code).1, ast_to_yaml_string(&ast, true));
     assert_eq!(run(&["-r"], code).1, to_openscad(&with_comments, 4) + "\n");

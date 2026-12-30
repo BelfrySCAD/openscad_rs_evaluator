@@ -164,7 +164,7 @@ fn role_name(r: BodyRole) -> &'static str {
 }
 fn body_data(cb: &ColoredBody) -> Option<Data> {
     let mesh = match (&cb.raw_mesh, &cb.body) {
-        (Some(raw), _) if cb.is_display_only() => MeshGL::clone(raw),
+        (Some(raw), _) => MeshGL::clone(raw),
         (_, Some(b)) if !b.is_empty() => b.get_mesh_gl(0),
         _ => return None,
     };

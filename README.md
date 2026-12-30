@@ -35,6 +35,7 @@ Needs only Rust; tested with 1.100.1.
 cargo build --release
 cargo test --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
 cargo test -p openscad_rs_evaluator --test suite FormatNumber    # only the tests with this name
+tools/coverage.py                                                # the branches no test takes
 ```
 
 ## CLI

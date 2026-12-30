@@ -242,6 +242,23 @@ fn Host__StopHandleShowsThePausedRun() {
 }
 
 #[test]
+fn Host__TheCallStackTellsFunctionsFromModules() {
+    let kinds = Rc::new(RefCell::new(vec![]));
+    let log = kinds.clone();
+    let hook = move |stop: &DebugStop| {
+        StopHandle::at_stop(stop, |h| {
+            let calls = to_json(&h.call_stack().unwrap());
+            log.borrow_mut().extend(calls.as_array().unwrap().iter().map(|c| c[0].clone()));
+        });
+        DebugAction::default()
+    };
+    let hooks = DebugHooks { debug: Some(Rc::new(hook)), ..Default::default() };
+    run("function f(x) =\n  x;\na = f(1);\n", RunOptions { hooks, ..Default::default() });
+    let kinds = kinds.take();
+    assert!(!kinds.is_empty() && kinds.iter().all(|k| k == "function"), "{kinds:?}");
+}
+
+#[test]
 fn Host__StopHandleAtAnError() {
     let seen = Rc::new(RefCell::new(vec![]));
     let log = seen.clone();
@@ -337,6 +354,7 @@ fn Host__CheckMesh() {
 
     let bad = |verts: &[f32], tris: &[u32]| host::check_mesh(verts.into(), tris.into()).err().unwrap();
     assert!(matches!(bad(&VERTS[1..], &TRIS), HostError::Invalid(m) if m == "verts and tris must each hold triples"));
+    assert!(matches!(bad(&VERTS, &TRIS[1..]), HostError::Invalid(m) if m == "verts and tris must each hold triples"));
     assert_eq!(bad(&VERTS, &[0, 1, 4]).message(), "a triangle refers to vertex 4, but there are only 4");
 }
 
@@ -448,6 +466,11 @@ fn Host__ParseAstHasEveryFieldOfTheJsonForm() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(of_file.as_array().unwrap().len(), ast.len());
     assert!(matches!(host::parse_ast_string("x = ;", false), Err(HostError::Syntax(_))));
+
+    // As in C++, only that it is there.
+    let timed = to_json(&host::parse_ast_string("x = profile_time(\"p\") 1;", false).unwrap());
+    let keys: Vec<&String> = timed[0]["expr"].as_object().unwrap().keys().collect();
+    assert_eq!((&timed[0]["expr"]["kind"], keys.len()), (&json!("ProfileTimeOp"), 2));
 }
 
 #[test]

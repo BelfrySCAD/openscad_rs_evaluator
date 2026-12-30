@@ -37,6 +37,7 @@ use crate::segments::Discretizer;
 use crate::trig::{atan2_deg, cos_deg, sin_deg, tan_deg};
 use crate::xml_tree::{parse_xml, XmlNode};
 use clipper2_rust::{ClipperOffset, EndType, FillRule, JoinType, Path64, Point64};
+use openscad_rs_parser::never;
 use std::collections::HashMap;
 
 /// Which elements to import: all of them when nothing is set.
@@ -231,7 +232,8 @@ impl Stroke {
         offset.add_path(&line, self.join, self.cap);
         let mut result = vec![];
         offset.execute(self.width * GRID / 2.0, &mut result);
-        if offset.error_code() != 0 {
+        // Clipper has no other complaint than the reach.
+        if never(offset.error_code() != 0) {
             return Err(RANGE_ERROR.into());
         }
         out.extend(result.iter().map(|r| r.iter().map(|p| [p.x as f64 / GRID, p.y as f64 / GRID]).collect()));

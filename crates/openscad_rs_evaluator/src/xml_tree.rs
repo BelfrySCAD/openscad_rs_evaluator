@@ -253,7 +253,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 None | Some(b']') => return Some(()),
                 Some(b'%') => {
-                    let Reference::Name(name) = self.reference('%')? else { return None };
+                    let Reference::Name(name) = self.reference('%')? else { unreachable!("only `&` begins `&#`") };
                     let text = entities.text_of(name, true, depth)?;
                     let mut inner = Parser { s: &text, i: 0 };
                     inner.subset(entities, depth + 1)?;
@@ -377,9 +377,12 @@ mod tests {
                     <a b='&w;&#x41;\t&#10;&lt;'><!-- < --><c/>x&amp;</a >";
         let root = parse_xml(text).unwrap();
         assert_eq!((root.attr("b"), root.children.len()), ("5>A \n<", 1));
+        let text = "<!DOCTYPE a [<!NOTATION n SYSTEM 'x'><!ELEMENT a ANY><!ATTLIST a b CDATA ''>]><a>x]&#65;]]y<c/></a>";
+        assert_eq!(parse_xml(text).unwrap().children.len(), 1);
         let bad = [
             "", "<a>", "<a></b>", "<a b/>", "<a b=c/>", "<a b='&x;'/>", "<a b='&'/>", "<a>&</a>", "<a b='1' b='2'/>",
             "<a b='1'c='2'/>", "<a/>x", "<a/><b/>", "<a b='<'/>", "<a b='&#0;'/>", "<a b='&#X41;'/>", "<a / b='1'/>",
+            "<a>&#xFFFE;</a>",
         ];
         for s in bad {
             assert!(parse_xml(s).is_none(), "{s}");

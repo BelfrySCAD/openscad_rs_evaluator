@@ -60,9 +60,6 @@ impl Value {
     pub fn as_object(&self) -> Option<&ObjectRef> {
         if let Value::Object(o) = self { Some(o) } else { None }
     }
-    pub fn as_range(&self) -> Option<&OscRange> {
-        if let Value::Range(r) = self { Some(r) } else { None }
-    }
     pub fn as_closure(&self) -> Option<&Rc<Closure>> {
         if let Value::Closure(c) = self { Some(c) } else { None }
     }
@@ -430,8 +427,7 @@ fn vector_times_matrix(v: &[Value], m: &[Value]) -> Result<Value, String> {
 
 /// `a * b` for two lists: dot product, matrix*vector, vector*matrix or matrix*matrix, as the first
 /// element of each says. The error is OpenSCAD's diagnostic for operands that do not multiply.
-pub fn matmul(a: &Value, b: &Value) -> Result<Value, String> {
-    let (Value::List(a), Value::List(b)) = (a, b) else { return Err(String::new()) };
+pub fn matmul(a: &List, b: &List) -> Result<Value, String> {
     if a.is_empty() || b.is_empty() {
         return Err("Multiplication is undefined on empty vectors".into());
     }

@@ -276,7 +276,7 @@ fn preserves_xy_plane(m: &Mat3x4) -> bool {
 /// everything after it too, or it would come in the wrong order. But a translation of a shape that
 /// was only translated can be split: x and y into the contours, z remembered.
 fn transform_flat(ev: &mut Evaluator, b: &mut ColoredBody, m: &Mat3x4, is_translate: bool) {
-    let Some(section) = &mut b.section else { return };
+    let Some(section) = always_some(b.section.as_mut()) else { return }; // it is flat
     if b.section_xform == NO_TURN && preserves_xy_plane(m) {
         if !transform_section(section, m) {
             ev.warn(ZERO_SCALE_2D_WARNING, None);

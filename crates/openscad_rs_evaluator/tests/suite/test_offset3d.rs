@@ -2,6 +2,8 @@
 //! has an analytic volume or an exact Minkowski sum to compare with.
 
 use crate::common::*;
+use manifold_rust::manifold::Manifold;
+use openscad_rs_evaluator::builtins::offset3d::{clean_shells, corner_points, is_convex_offset};
 use std::f64::consts::PI;
 
 /// An L: a 20x10x10 block with an 11x12x6 step cut out of one end.
@@ -273,4 +275,63 @@ fn Offset3D__TwoDimensionalOffsetIsUnchanged() {
     let e = eval_src("linear_extrude(1) offset(delta=1) square(10);");
     assert_eq!(e.bodies.len(), 1);
     assert_near!(e.bodies[0].solid().volume(), 144, 1e-9);
+}
+
+// What Manifold's rounding does to a union only now and then, handed over directly.
+#[test]
+fn Offset3D__FacetsOfTheDualInAPlaneWithTheOriginAreNoCorners() {
+    // A prism of seven sides without a floor: the bottom of its dual is flat, with the origin in it,
+    // though a tilted one only but for rounding.
+    for tilt in 0..20 {
+        let (s, c) = f64::from(tilt).sin_cos();
+        let up = Vec3::new(0.0, -s, c);
+        let mut ns = vec![up];
+        ns.extend((0..7).map(|i| 2.0 * PI * f64::from(i) / 7.0).map(|a| Vec3::new(a.cos(), a.sin() * c, a.sin() * s)));
+        let at = Vec3::new(1.0, 2.0, 3.0);
+        let corners = corner_points(at, &ns, 2.0);
+        assert_eq!(corners.len(), 7, "{tilt}");
+        for p in corners {
+            let z = (p.x - at.x) * up.x + (p.y - at.y) * up.y + (p.z - at.z) * up.z;
+            assert_near!(z, 2, 1e-9);
+            let out = p - at - up * z;
+            assert_near!((out.x * out.x + out.y * out.y + out.z * out.z).sqrt(), 2.0 / (PI / 7.0).cos(), 1e-9);
+        }
+    }
+}
+fn boxed(size: [f64; 3], x: f64) -> Solid {
+    let at = Mat3x4 { w: Vec3::new(x, 0.0, 0.0), ..NO_TURN };
+    Solid::from(Manifold::cube(size.into(), true)).transform(&at)
+}
+
+#[test]
+fn Offset3D__ShellsTheUnionMadeUpAreDropped() {
+    let cube = |size: f64, x: f64| boxed([size; 3], x);
+    let part = cube(10.0, 0.0);
+    let volume = |out: Solid, pieces: Vec<Solid>, d: f64| clean_shells(out, &part, || pieces.clone(), d).volume();
+    // Grown to 12: a void inside the part itself.
+    assert_near!(volume(cube(12.0, 0.0).minus(&cube(2.0, 0.0)), vec![], 1.0), 1728, 1e-9);
+    // Shrunk to 8: a void in no piece taken out, and a solid outside the part.
+    assert_near!(volume(cube(8.0, 0.0).minus(&cube(2.0, 0.0)), vec![], -1.0), 512, 1e-9);
+    assert_near!(volume(cube(8.0, 0.0).plus(&cube(2.0, 20.0)), vec![], -1.0), 512, 1e-9);
+    // One that a piece does take out stays.
+    assert_near!(volume(cube(8.0, 0.0).minus(&cube(2.0, 0.0)), vec![cube(2.0, 0.0)], -1.0), 504, 1e-9);
+}
+
+#[test]
+fn Offset3D__AHullIsTheOffsetOnlyIfItIsOneSolidThatFits() {
+    let v = Vec3::new;
+    let normals = [v(1., 0., 0.), v(-1., 0., 0.), v(0., 1., 0.), v(0., -1., 0.), v(0., 0., 1.), v(0., 0., -1.)];
+    let planes = normals.map(|n| (n, 1.0));
+    let corners = [v(1., 1., 1.), v(-1., -1., -1.)];
+    let fits = |h: Solid| is_convex_offset(&h, &corners, &planes, 1e-8);
+    let cube = || boxed([2.0; 3], 0.0);
+    let tube = || cube().minus(&boxed([1.0, 1.0, 4.0], 0.0));
+    let beside = boxed([1.0; 3], 5.0);
+    assert!(fits(cube()));
+    assert!(!fits(Solid::default()));
+    assert!(!fits(tube())); // a hole through it
+    assert!(!fits(cube().plus(&beside))); // two solids
+    assert!(!fits(tube().plus(&beside))); // two again, whose genus adds up to that of one
+    assert!(!fits(boxed([1.0; 3], 0.0))); // short of a corner
+    assert!(!fits(boxed([2.0, 2.0, 3.0], 0.0))); // past a plane
 }

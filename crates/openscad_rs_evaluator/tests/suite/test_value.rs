@@ -14,7 +14,7 @@ fn osc_equal(a: impl Borrow<Value>, b: impl Borrow<Value>) -> bool {
     value::osc_equal(a.borrow(), b.borrow()).unwrap()
 }
 fn matmul(a: impl Borrow<Value>, b: impl Borrow<Value>) -> Value {
-    value::matmul(a.borrow(), b.borrow()).unwrap_or_default()
+    value::matmul(a.borrow().as_list().unwrap(), b.borrow().as_list().unwrap()).unwrap_or_default()
 }
 fn unescape_string_literal(raw: &str) -> String {
     value::unescape_string_literal(raw).0

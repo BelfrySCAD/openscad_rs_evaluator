@@ -96,7 +96,7 @@ pub fn resolve_csg(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> EvalRe
 
 /// Gives every triangle the colour of the solid it comes from, when there are several colours.
 fn attach_tri_colors(ev: &Evaluator, cb: &mut ColoredBody) {
-    let Some(body) = &cb.body else { return };
+    let Some(body) = always_some(cb.body.as_ref()) else { return }; // only solids are given
     let mesh = body.get_mesh_gl(-1);
     let count = mesh.num_tri();
     let color_of = |id: &u32| ev.id_to_color.get(id).copied().flatten();
@@ -129,7 +129,7 @@ struct KeepPart {
 fn finish_keep_minuend(ev: &mut Evaluator, parts: &[KeepPart]) -> Solid {
     let mut out = vec![];
     for KeepPart { part, own } in parts {
-        let Some(body) = &part.body else { continue };
+        let Some(body) = always_some(part.body.as_ref()) else { continue }; // leaves() takes solids alone
         let mut mesh = body.get_mesh_gl64(-1);
         let mut remap = FxHashMap::default();
         for id in mesh.run_original_id.iter_mut().filter(|id| !own.contains(id)) {
@@ -267,7 +267,7 @@ pub fn generate_csg(
         if let Some(first) = solids.first() {
             let group = Solid::batch(OpType::Add, solids.iter().filter_map(|b| b.body.clone()).collect());
             let empty = union_empty_of(&solids);
-            if remember && op == OpType::Add {
+            if remember {
                 solids.iter().for_each(|b| leaves(b, &mut union_parts));
             }
             match &mut res3d {
@@ -339,7 +339,7 @@ pub fn generate_csg(
         if remember && union_parts.len() > 1 {
             r.merged_from = Some(Arc::new(union_parts));
         }
-        if keeping && !keep_parts.is_empty() {
+        if keeping {
             r.body = Some(finish_keep_minuend(ev, &keep_parts));
             r.known_empty = None;
             mixed_colors = true;
