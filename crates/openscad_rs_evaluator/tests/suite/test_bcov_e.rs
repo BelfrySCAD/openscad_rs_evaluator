@@ -413,6 +413,13 @@ fn BcovExportSplit__SheetsThatJoinToNothingAreNotAnObject() {
         }
     }
 }
+#[test]
+fn Corners__ASheetOfAnotherColorIsNotAnObject() {
+    let sheet = painted(lens(0.0, 0.0, 0.0, 1.0, 1e-8), RED);
+    assert!(!sheet.solid().is_empty());
+    let out = split(&[sheet, painted(cuboid(5.0, 5.0, 5.0, 1.0, 1.0, 1.0), BLUE)]);
+    assert_eq!(out.iter().map(|o| o.color).collect::<Vec<_>>(), [BLUE]);
+}
 
 #[test]
 fn BcovExportSplit__ALaterBodyCanTakeAwayAWholeColour() {

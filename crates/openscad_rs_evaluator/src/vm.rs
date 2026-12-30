@@ -507,7 +507,7 @@ fn quick_step(f: &mut VmFrame, chunk: &CompiledChunk, ins: &Instruction) -> bool
         Op::LoadLocal => f.stack.push(f.slots[a].quick_clone()),
         Op::StoreLocal => f.slots[a] = f.pop(),
         Op::Binary(kind) => {
-            let [.., x, y] = &mut f.stack[..] else { return false };
+            let [.., x, y] = &mut f.stack[..] else { unreachable!("both operands are there") };
             let (Value::Num(p), Value::Num(q)) = (&*x, &*y) else { return false };
             let Some(v) = quick_binary(kind, *p, *q) else { return false };
             *x = v;

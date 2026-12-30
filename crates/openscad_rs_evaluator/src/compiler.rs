@@ -703,7 +703,7 @@ impl<'a> Compiler<'a> {
             while early.len() <= i || (early.len() < l.assignments.len() && early[early.len() - 1].is_some()) {
                 let (i, a) = (early.len(), &l.assignments[early.len()]);
                 let name = &a.name.name;
-                let plain = !name.is_empty() && !name.starts_with('$') && !repeats_earlier_name(&l.assignments, i);
+                let plain = !name.starts_with('$') && !repeats_earlier_name(&l.assignments, i);
                 early.push(function_literal(&a.expr).filter(|_| plain).map(|literal| {
                     let slot = self.declare_local(locals, name);
                     pending.push(slot);

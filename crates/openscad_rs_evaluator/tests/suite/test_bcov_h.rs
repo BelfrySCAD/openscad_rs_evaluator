@@ -237,6 +237,7 @@ fn BcovValues__OnlyValuesOfOneOrderedTypeAreComparable() {
         (l, l, true),
         (l, n, false),
         (r, r, true),
+        (r, l, false),
     ] {
         assert_eq!(osc_comparable(x, y), comparable, "{x:?} {y:?}");
     }

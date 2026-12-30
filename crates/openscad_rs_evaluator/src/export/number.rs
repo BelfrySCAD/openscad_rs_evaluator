@@ -86,6 +86,7 @@ mod tests {
         ] {
             assert_eq!(g6(v), text);
         }
+        assert_eq!([general(5.0, 1), general(26.0, 1)], ["5", "3e+01"]);
         assert_eq!(exact(1234.5678), "1234.5678");
         assert_eq!(exact(-0.0), "0");
         assert_eq!(exact(1e-7 / 3.0), "3.3333333333333334e-08");

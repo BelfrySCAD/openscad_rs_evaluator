@@ -343,7 +343,7 @@ impl<'a> Writer<'a> {
             k if is_transform(k) => {
                 let m = numbers(list(n, "m"));
                 let row = |r: usize| [m[r * 4], m[r * 4 + 1], m[r * 4 + 2], m[r * 4 + 3]];
-                let is_identity = m.len() == 16 && m.iter().enumerate().all(|(i, &v)| v == f64::from(i % 5 == 0));
+                let is_identity = m.iter().enumerate().all(|(i, &v)| v == f64::from(i % 5 == 0));
                 if is_identity { "union()".into() } else { matrix([row(0), row(1), row(2)]) }
             }
             "resize" => {

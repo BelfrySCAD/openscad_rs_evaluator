@@ -34,8 +34,8 @@ impl<'a> Children<'a> {
         }
     }
     fn any(&mut self, n: &'a mut NodeRef) {
-        if n.kind().is_expression() && n.kind() != NodeKind::CommentedExpr {
-            self.exprs.push(n);
+        if n.kind().is_expression() {
+            self.expr(n);
         } else {
             self.others.push(n);
         }

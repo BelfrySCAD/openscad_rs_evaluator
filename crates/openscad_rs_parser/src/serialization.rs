@@ -202,7 +202,7 @@ fn json_double(v: f64) -> String {
     let sci = format!("{v:e}");
     let (mantissa, exp) = sci.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
-    if (-4..15).contains(&exp) || v == 0.0 {
+    if (-4..15).contains(&exp) {
         format!("{v:?}")
     } else {
         format!("{mantissa}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
@@ -619,6 +619,13 @@ mod tests {
         ] {
             assert_eq!(json_double(v), text);
         }
+    }
+    #[test]
+    fn empty_containers() {
+        let mut yaml = String::new();
+        yaml_block(&serde_json::json!({"a": {}, "b": []}), 0, &mut yaml);
+        assert_eq!(yaml, "a: {}\nb: []\n");
+        assert_eq!(dump_json(&serde_json::json!({"a": {}}), 0), "{\n\"a\": {}\n}");
     }
     #[test]
     fn number_text() {

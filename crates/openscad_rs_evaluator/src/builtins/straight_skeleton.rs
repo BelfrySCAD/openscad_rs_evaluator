@@ -11,6 +11,7 @@ use super::roof::{positive, Contours, RoofMesh};
 use crate::geom::{Solid, Vec2};
 use crate::heap::Heap;
 use manifold_rust::linalg::{cross2, dot2, length_2, normalize2};
+use openscad_rs_parser::{always_some, never};
 use std::collections::{HashMap, HashSet};
 
 /// An edge of the outline as it moves: at time t it is n.x = c + t, going along d.
@@ -361,8 +362,8 @@ impl StraightSkeleton {
         let (a, b) = (self.verts[u].prev, self.verts[v].next);
         self.kill(u, at);
         self.kill(v, at);
-        if a == v {
-            return; // a loop of two
+        if never(a == v) {
+            return; // a loop of two: settle() has taken it away
         }
         let z = self.make_vertex(self.verts[u].into, self.verts[v].out, self.place(at), at);
         self.link(a, z, b);
@@ -467,10 +468,8 @@ impl StraightSkeleton {
                 continue;
             }
             let o = self.verts[z].next;
-            if o == z {
-                let at = self.node_at(z);
-                self.kill(z, at);
-            } else if self.verts[o].next == z {
+            if self.verts[o].next == z {
+                // A loop of two has no area.
                 let (z_at, o_at) = (self.node_at(z), self.node_at(o));
                 self.kill(z, z_at);
                 self.kill(o, o_at);
@@ -523,7 +522,8 @@ impl StraightSkeleton {
             }
             let mut l = vec![];
             let mut current = Some(s);
-            while let Some(i) = current {
+            // As many segments leave each vertex as arrive at it.
+            while let Some(i) = always_some(current) {
                 let (start, at) = segments[i];
                 used.insert(i);
                 l.push(start);

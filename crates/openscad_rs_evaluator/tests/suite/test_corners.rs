@@ -153,6 +153,11 @@ fn Corners__CallingWhatIsNoFunctionSaysWhatItIs() {
     assert_eq!(says("echo((5)(3)); echo([1][0](2));"), [warning, "ECHO: undef", warning, "ECHO: undef"]);
 }
 #[test]
+fn Corners__ALiteralIsNoDeclaredFunction() {
+    let code = "function f(x) = x; g = function(x) x; r = function_ref(\"f\"); echo(g == r, r == g, r == r, g == g);";
+    assert_eq!(says(code), ["ECHO: false, false, true, true"]);
+}
+#[test]
 fn Corners__AFunctionPrintsItsDefaultsAndItsLists() {
     assert_eq!(
         says("echo(function(a=1,b) a); echo(function() [let(c=2) for(i=[1]) c]);"),
@@ -317,9 +322,32 @@ fn Corners__AHeightMapMayHaveCommentsButNoWords() {
     assert!(e.messages().is_empty() && is_empty(&e));
 }
 #[test]
+fn Corners__AFolderSeenFromItselfIsADot() {
+    let dir = Dir::new();
+    assert_eq!(relative_to(dir.path(), dir.path()), ".");
+}
+#[test]
 fn Corners__AnSvgThatIsNoneIsAnError() {
     let e = reads("a.svg", "<html><body></html>", "import(\"FILE\");");
     assert!(e.last_message().contains("ERROR: Error parsing file"), "{:?}", e.messages());
+}
+#[test]
+fn Corners__ThePageOfAnSvgIsNoLayer() {
+    let layer = |name: &str| format!("xmlns:inkscape=\"i\" inkscape:groupmode=\"layer\" inkscape:label=\"{name}\"");
+    let rect = "<rect width=\"5\" height=\"2\"/>";
+    let svg = format!("<svg {}>{rect}<g {}>{rect}</g></svg>", layer("L"), layer("M"));
+    let e = reads("a.svg", &svg, "import(\"FILE\", layer=\"L\");");
+    assert!(e.said("import() filter layer = \"L\" did not match anything") && is_empty(&e));
+    assert!(!is_empty(&reads("a.svg", &svg, "import(\"FILE\", layer=\"M\");")));
+}
+#[test]
+fn Corners__AnSvgTooLargeToFillIsAnError() {
+    let width = |w: &str| {
+        let svg = format!("<svg><rect width=\"{w}\" height=\"2\"/></svg>");
+        reads("a.svg", svg, "import(\"FILE\");")
+    };
+    assert!(!is_empty(&width("1e10")));
+    assert!(width("1e11").last_message().contains("ERROR: Error parsing file"));
 }
 #[test]
 fn Corners__SvgPathsWithNothingToDraw() {
@@ -351,6 +379,14 @@ fn Corners__ADxfWithPartsThatAreNotWhole() {
     let all = e.messages();
     assert!(all[0].contains("Not enough input values for ENDSEC."), "{all:?}");
     assert!(!is_empty(&e));
+}
+
+#[test]
+fn Corners__ADxfBlockWithoutAnEndEndsWithItsSection() {
+    let block = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nb\n10\n0\n20\n0\n0\nENDSEC\n";
+    let square = [[0., 0., 1., 0.], [1., 0., 1., 1.], [1., 1., 0., 0.]];
+    let e = reads("a.dxf", block.to_string() + &dxf(&square, ""), "import(\"FILE\");");
+    assert_near!(e.bodies[0].section.as_ref().unwrap().area(), 0.5, 1e-9);
 }
 
 // -- how fine a curve is --
@@ -449,6 +485,42 @@ fn Corners__SliversStayWhenAskedTo() {
     let keep = ExportOptions { strip_slivers: false, ascii_stl: true, ..Default::default() };
     let (warnings, text) = exported("a.stl", "cube(1);", &keep).unwrap();
     assert_eq!((warnings.len(), text.matches("facet normal").count()), (0, 12));
+}
+#[test]
+fn Corners__AFaceThatCrossesItselfAtItsOwnPoints() {
+    for (points, faces) in [
+        (
+            "[[3,3],[5,5],[1,0],[4,3],[2,5],[3,0],[3,4]]",
+            ["[[6, 0, 1], [2, 3, 4], [4, 5, 6], [4, 6, 1], [1, 2, 4]]", "[[1, 0, 6], [4, 3, 2], [6, 5, 4], [1, 6, 4], [4, 2, 1]]"],
+        ),
+        (
+            "[[6,0],[4,5],[2,3],[3,2],[2,5],[1,2],[6,0],[0,4],[5,1],[4,0]]",
+            ["[[7, 8, 0], [1, 2, 3], [3, 4, 5], [5, 0, 6], [7, 0, 1], [6, 7, 1], [1, 3, 5], [1, 5, 6]]", "[[0, 8, 7], [3, 2, 1], [5, 4, 3], [6, 0, 5], [1, 0, 7], [1, 7, 6], [6, 5, 3], [6, 3, 1]]"],
+        ),
+    ] {
+        let face = |order: &str| {
+            let code = format!(
+                "p = {points}; n = len(p); r = render() {{ polyhedron([for (q = p) [q.x, q.y, 0]], [[for (i = [0:n-1]) {order}]]); }}; echo(r.faces);"
+            );
+            says(&code).pop().unwrap()
+        };
+        assert_eq!([face("i"), face("n-1-i")], faces.map(|f| format!("ECHO: {f}")));
+    }
+}
+#[test]
+fn Corners__ASliverBesideATriangleOfNoVertex() {
+    let vert_properties = vec![0., 0., 0., 1., 0., 0., 0., 1., 0., 0.5, 0., 0.];
+    let tri_verts = vec![0, 1, 2, 0, 3, 1, 2, 99, 0];
+    let mesh = MeshGL { num_prop: 3, vert_properties, tri_verts, ..Default::default() };
+    let (mesh, report) = openscad_rs_evaluator::mesh_check::strip_slivers(&mesh);
+    assert_eq!((report.removed, mesh.tri_verts), (1, vec![2, 99, 0, 0, 3, 2, 3, 1, 2]));
+}
+#[test]
+fn Corners__AShapeThatIsAlmostCoveredLeavesNoSliver() {
+    // All that is left of the red one is a skin of half a millionth.
+    let code = "color(\"red\") cube(10); color(\"blue\") translate([5e-7, 0, 0]) cube(10);";
+    let (_, text) = exported("a.off", code, &Default::default()).unwrap();
+    assert_eq!(text.lines().nth(1), Some("8 12 0"), "{text}");
 }
 #[test]
 fn Corners__AFileThatCannotBeWritten() {
@@ -798,7 +870,17 @@ fn Corners__CoverageOfAModuleLiteral() {
 }
 #[test]
 fn Corners__AnImageThatIsNoneOrHasNoSize() {
-    for bytes in [&b"GIF89a"[..], b"GIF89a\0\0\0\0\0\0\0;", b"BM, but no image"] {
+    // A bitmap of 24 bits and two rows of no width.
+    let mut flat = b"BM\x36\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\0\0\0\0\x02\0\0\0\x01\0\x18\0".to_vec();
+    flat.resize(54, 0);
+    let jpeg = |h: u8, w: u8| [&b"\xff\xd8\xff\xc0\0\x0b\x08\0"[..], &[h, 0, w], b"\x01\x01\x11\0\xff\xd9"].concat();
+    let gif = |w: u8, h: u8| {
+        let frame = [0x2c, 0, 0, 0, 0, w, 0, h, 0, 0, 2, 2, 0x44, 1, 0, 0x3b];
+        [&b"GIF89a"[..], &[w, 0, h, 0, 0x80, 0, 0], &[0; 6], &frame].concat()
+    };
+    assert_eq!(reads("a.gif", gif(1, 1), "surface(\"FILE\");").messages(), [""; 0]); // can be read
+    let none = [jpeg(0, 2), jpeg(2, 0), gif(0, 2), gif(2, 0), gif(0, 0), flat, b"GIF89a".to_vec(), b"BM, but no image".to_vec()];
+    for bytes in none {
         let e = reads("a.gif", bytes, "surface(\"FILE\");");
         assert!(is_empty(&e));
         assert!(e.last_message().contains("Can't read PNG image"), "{:?}", e.messages());

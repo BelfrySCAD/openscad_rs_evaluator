@@ -8,6 +8,7 @@
 use crate::geom::*;
 use manifold_rust::linalg::normalize;
 use manifold_rust::manifold::Manifold;
+use openscad_rs_parser::always;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -128,7 +129,7 @@ fn solve3(r: [Vec3; 3], b: [f64; 3]) -> Option<Vec3> {
         return None;
     }
     let x = (c12 * b[0] + c20 * b[1] + c01 * b[2]) / det;
-    (x.x.is_finite() && x.y.is_finite() && x.z.is_finite()).then_some(x)
+    [x.x, x.y, x.z].iter().all(|c| c.is_finite()).then_some(x)
 }
 
 /// Eigenvectors, the columns of the first result, and eigenvalues of a symmetric matrix (cyclic Jacobi).
@@ -253,7 +254,8 @@ fn miter(n1: Vec3, n2: Vec3) -> Vec3 {
 }
 
 /// The corners of what the planes with normals `ns`, all `d` away from `pv`, bound.
-fn corner_points(pv: Vec3, ns: &[Vec3], d: f64) -> Vec<Vec3> {
+#[doc(hidden)]
+pub fn corner_points(pv: Vec3, ns: &[Vec3], d: f64) -> Vec<Vec3> {
     let mut out = vec![];
     if ns.len() > 6 {
         // They are the faces of the dual hull that do not go round the origin.
@@ -262,7 +264,9 @@ fn corner_points(pv: Vec3, ns: &[Vec3], d: f64) -> Vec<Vec3> {
         for t in &dual.t {
             let r = t.map(|v| dual.v[v]);
             if r.iter().all(|r| length(*r) >= 1e-12) {
-                out.extend(solve3(r, [1.0; 3]).map(|x| pv + x));
+                // One in a plane with the origin has none. As the hull's points are on a grid of 1e-12,
+                // it can seem to have one very far off.
+                out.extend(solve3(r, [1.0; 3]).filter(|x| length(*x) < 1e9 * d).map(|x| pv + x));
             }
         }
         return out;
@@ -723,7 +727,8 @@ impl<'a> Builder<'a> {
                         return None;
                     }
                     let x = &self.edges[self.edge_index[&key(a, b)]];
-                    (x.ts.len() == 2 && faces(x) == want).then_some(other)
+                    // Every edge of a solid has two faces.
+                    (always(x.ts.len() == 2) && faces(x) == want).then_some(other)
                 });
                 match next.filter(|n| *n != e.a && *n != e.b) {
                     Some(next) => (from, v) = (v, next),
@@ -911,7 +916,7 @@ fn lost_pieces(pieces: &[Solid], result: &Solid, want_inside: bool, e: f64) -> V
     let u = bare(result);
     let boxes: Vec<Box3> = pieces.iter().map(|p| p.bounding_box()).collect();
     let cell = boxes.iter().fold(0.0, |c: f64, b| c.max(largest(b.size())));
-    if cell.is_nan() || cell <= 0.0 {
+    if !(cell > 0.0) {
         return vec![];
     }
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
@@ -941,7 +946,7 @@ fn lost_pieces(pieces: &[Solid], result: &Solid, want_inside: bool, e: f64) -> V
         for part in if rest.is_empty() { vec![] } else { rest.decompose() } {
             let (volume, area) = (part.volume().abs(), part.surface_area());
             // The pieces reach `e` behind the surface: what is that thin is no loss.
-            if area.is_nan() || area <= 0.0 || 2.0 * volume / area <= 10.0 * e {
+            if !(2.0 * volume > 10.0 * e * area) {
                 continue;
             }
             let b = part.bounding_box();
@@ -950,6 +955,25 @@ fn lost_pieces(pieces: &[Solid], result: &Solid, want_inside: bool, e: f64) -> V
         lost
     });
     lost.into_iter().flatten().collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// Joins to `result` again what the union lost, at most three times.
+fn with_all_pieces(
+    mut result: Solid,
+    pieces: &[Solid],
+    want_inside: bool,
+    e: f64,
+    join: impl Fn(Solid, &Solid) -> Solid,
+) -> Solid {
+    for _ in 0..3 {
+        let lost = lost_pieces(pieces, &result, want_inside, e);
+        if lost.is_empty() {
+            break;
+        }
+        let again: Vec<Solid> = lost.iter().map(|i| pieces[*i].clone()).collect();
+        result = join(bare(&result), &union_pieces(&again));
+    }
+    result
 }
 
 // --- the check of what came out ---
@@ -975,14 +999,16 @@ fn probe(shell: &Solid) -> Vec3 {
             (best, area, normal) = (i, length(n), n);
         }
     }
-    let n = if area > 0.0 { normal / area } else { ZERO };
+    // A shell with volume has a triangle with area.
+    let n = if always(area > 0.0) { normal / area } else { ZERO };
     let step = 1e-3 * (smallest(shell.bounding_box().size()) + 1e-12);
     let [a, b, c] = m.t[best].map(|v| m.v[v]);
     (a + b + c) / 3.0 + n * if shell.volume() < 0.0 { step } else { -step }
 }
 /// Leaves out the shells and holes that a point inside them shows to be none. The pieces themselves
 /// are asked, which are exact, not their union.
-fn clean_shells(out: Solid, a: &Solid, make_pieces: impl Fn() -> Vec<Solid>, d: f64) -> Solid {
+#[doc(hidden)]
+pub fn clean_shells(out: Solid, a: &Solid, make_pieces: impl Fn() -> Vec<Solid>, d: f64) -> Solid {
     let tiny = 1e-9 * a.volume().abs().max((d * d * d).abs());
     let mut parts: Vec<Solid> =
         out.decompose().into_iter().filter(|p| p.volume().abs() > tiny).map(Solid::from).collect();
@@ -1071,7 +1097,7 @@ fn is_convex_solid(m: &Mesh) -> bool {
     let mut root: Vec<usize> = (0..m.t.len()).collect();
     let tol = 1e-9 * max_abs(&m.v).max(1.0);
     for ((a, _), ts) in &edges {
-        let [t1, t2] = ts[..] else { return false };
+        let [t1, t2] = ts[..] else { unreachable!("an edge of a solid has two triangles") };
         unite(&mut root, t1, t2);
         let front = |v: &usize| dot(normals[t1], m.v[*v] - m.v[*a]) > tol;
         if dot(normals[t1], normals[t2]) <= FLAT && m.t[t2].iter().any(front) {
@@ -1119,13 +1145,19 @@ fn convex_offset(mesh: &Mesh, pieces: &[Solid], d: f64) -> Option<Solid> {
         return None;
     }
     let hull = whitened_hull(&pts);
-    if hull.is_empty() || hull.status() != MeshError::NoError || hull.genus() != 0 || hull.decompose().len() != 1 {
-        return None;
-    }
+    is_convex_offset(&hull, &all, &faces, tol).then_some(hull)
+}
+/// Whether `hull` is one solid without a hole that holds all `points` and stays within `planes`.
+#[doc(hidden)] // `pub` for the tests: what it refuses comes of rounding, now and then.
+pub fn is_convex_offset(hull: &Solid, points: &[Vec3], planes: &[(Vec3, f64)], tol: f64) -> bool {
     let within = |pts: &[Vec3], planes: &[(Vec3, f64)]| {
         parallel_map(pts.len(), |i| planes.iter().all(|(n, c)| dot(pts[i], *n) <= c + 10.0 * tol)).iter().all(|ok| *ok)
     };
-    (within(&all, &planes_of(&hull)) && within(&mesh_of(&hull).v, &faces)).then_some(hull)
+    !hull.is_empty()
+        && hull.genus() == 0
+        && hull.decompose().len() == 1
+        && within(points, &planes_of(hull))
+        && within(&mesh_of(hull).v, planes)
 }
 
 /// Whether a triangle is less than `width` across.
@@ -1203,14 +1235,7 @@ fn offset_centred(given: &Solid, d: f64, mode: Offset3DMode, segs: usize) -> Sol
         simple = simplified(out);
         timer.lap("simplify");
         let e = grown.min((1e-5 * grown).max(1e-9 * scale));
-        for _ in 0..3 {
-            let lost = lost_pieces(&pieces, &simple, d > 0.0, e);
-            if lost.is_empty() {
-                break;
-            }
-            let again: Vec<Solid> = lost.iter().map(|i| pieces[*i].clone()).collect();
-            simple = simplified(join(bare(&simple), &union_pieces(&again)));
-        }
+        simple = with_all_pieces(simple, &pieces, d > 0.0, e, |a, lost| simplified(join(a, lost)));
     }
     timer.lap("lost");
     let make_pieces = || if swept { Builder::new(&mesh, d, mode, segs, false).build() } else { pieces.clone() };
@@ -1252,6 +1277,8 @@ mod tests {
     fn what_has_no_answer_gives_none() {
         assert!(solve3([X, X, Y], [1.0; 3]).is_none());
         assert_eq!(solve3([X, Y, Z], [1.0, 2.0, 3.0]), Some(Vec3::new(1.0, 2.0, 3.0)));
+        // Three planes that have no corner do not take part.
+        assert_eq!(corner_points(ZERO, &[X, X * -1.0, Y, Z], 1.0).len(), 2);
         assert_eq!(toward(X, X, 1.0), X);
         assert_eq!(toward(ZERO, X * 4.0, 1.0), X);
     }
@@ -1297,6 +1324,18 @@ mod tests {
         let cube = Solid::from(Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
         assert_eq!(lost_pieces(&[cube.clone()], &Solid::default(), true, 1e-9), [0]);
         assert!(lost_pieces(&[cube.clone()], &cube, true, 1e-9).is_empty());
+    }
+    #[test]
+    fn a_piece_that_was_lost_is_added_again_three_times_at_most() {
+        let cube = Solid::from(Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
+        let tries = std::cell::Cell::new(0);
+        let join = |a: Solid, b: &Solid| {
+            tries.set(tries.get() + 1);
+            if tries.get() == 2 { a.plus(b) } else { a }
+        };
+        assert_eq!(with_all_pieces(Solid::default(), &[cube.clone()], true, 1e-9, join).volume(), 1.0);
+        assert_eq!(tries.take(), 2);
+        assert!(with_all_pieces(Solid::default(), &[cube], true, 1e-9, |a, _| a).is_empty());
     }
     #[test]
     fn a_shell_away_from_the_solid_is_left_out() {

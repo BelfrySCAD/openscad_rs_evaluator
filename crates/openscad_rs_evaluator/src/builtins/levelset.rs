@@ -24,7 +24,7 @@ pub fn resolve_levelset(ev: &mut Evaluator, call: &Call, ctx: &EvalContext) -> E
 fn grid_too_big(dims: &[f64]) -> bool {
     const MAX_SAMPLES: f64 = 1e8;
     let samples: f64 = dims.iter().product();
-    samples.is_nan() || samples > MAX_SAMPLES
+    !(samples <= MAX_SAMPLES)
 }
 /// Infinity becomes the largest number, which is as good, but can be computed with.
 fn field_sample(v: &Value) -> Option<f64> {
@@ -148,7 +148,7 @@ fn marching_squares(v: &[f64], [nx, ny]: [usize; 2], origin: Vec2, spacing: Vec2
                 for ((id, p, q), to) in [(a, b.0), (b, a.0)] {
                     let corner = corners.entry(id).or_insert_with(|| {
                         let (a, b) = (at(p.0, p.1), at(q.0, q.1));
-                        let t = if a == b { 0.5 } else { a / (a - b) };
+                        let t = a / (a - b); // one is above 0, the other is not
                         let along = |p: usize, q: usize| p as f64 + t * (q as f64 - p as f64);
                         let at =
                             Vec2::new(origin.x + along(p.0, q.0) * spacing.x, origin.y + along(p.1, q.1) * spacing.y);

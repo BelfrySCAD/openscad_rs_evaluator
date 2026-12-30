@@ -36,7 +36,8 @@ pub fn resolve_with_tolerance(ev: &mut Evaluator, call: &Call, ctx: &EvalContext
 
 fn points_of(mesh: &MeshGL) -> impl Iterator<Item = Vec3> + '_ {
     let stride = mesh.num_prop as usize;
-    let verts = if stride < 3 { &[][..] } else { &mesh.vert_properties[..] };
+    // Every vertex has a place.
+    let verts = if never(stride < 3) { &[][..] } else { &mesh.vert_properties[..] };
     verts.chunks(stride.max(3)).filter(|p| p.len() >= 3).map(|p| Vec3::new(p[0].into(), p[1].into(), p[2].into()))
 }
 fn flat_hull<'a>(points: impl IntoIterator<Item = &'a Vec2>) -> Section {
@@ -71,11 +72,11 @@ pub fn generate_hull(
     if let Some(hull) = &mut result {
         hull.color = split.foreground.first().unwrap_or_else(|| &split.display_only[0]).color;
         // The hull of flat things is nothing, not a solid without volume.
-        if let Some(body) = hull.body.as_mut().filter(|b| b.volume().is_nan() || b.volume() <= 0.0) {
+        if let Some(body) = hull.body.as_mut().filter(|b| !(b.volume() > 0.0)) {
             *body = Solid::default();
         }
         // Points in one line leave a contour of two points or none.
-        if let Some(section) = hull.section.as_mut().filter(|s| s.area().is_nan() || s.area() <= 0.0) {
+        if let Some(section) = hull.section.as_mut().filter(|s| !(s.area() > 0.0)) {
             *section = Section::default();
         }
     }
@@ -122,9 +123,10 @@ fn is_convex(ring: &SimplePolygon) -> bool {
     let turns = (0..n).filter_map(|i| {
         let (a, b, c) = (ring[i], ring[(i + 1) % n], ring[(i + 2) % n]);
         let turn = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-        (turn.is_nan() || turn.abs() >= 1e-12).then_some(turn > 0.0)
+        (!(turn.abs() < 1e-12)).then_some(turn > 0.0)
     });
-    n >= 3 && (turns.clone().all(|left| left) || turns.clone().all(|left| !left))
+    // A contour of a section is that long.
+    always(n >= 3) && (turns.clone().all(|left| left) || turns.clone().all(|left| !left))
 }
 fn convex_pieces(s: &Section) -> Polygons {
     let rings = s.polygons();
@@ -258,7 +260,8 @@ pub fn generate_simplify(
                 *body = body.simplify(tol);
                 b.tri_colors = None;
             }
-        } else if let Some(section) = &mut b.section {
+        } else if let Some(section) = always_some(b.section.as_mut()) {
+            // What is no solid is flat.
             let tol = tolerance.unwrap_or_else(|| {
                 let d = section.bounds().size();
                 DEFAULT_FRACTION * (d.x * d.x + d.y * d.y).sqrt()

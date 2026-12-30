@@ -187,6 +187,8 @@ struct FaceInfo {
     face: FontFace,
     /// The height of a line of a font without vertical metrics.
     line_height: i32,
+    /// As HarfBuzz has it: of `hhea`, though it be 0.
+    shaper_ascent: i32,
     /// Without instructions of its own FreeType hints it by the shapes.
     has_instructions: bool,
     /// The vertical metrics, and how many glyphs have their own advance in them.
@@ -197,7 +199,9 @@ fn read_face(file: &mut (impl Read + Seek), offset: u32) -> Option<FaceInfo> {
     let mut t = TableReader::new(file, offset)?;
     let bitmaps = [b"sbix", b"CBLC", b"CBDT"].iter().any(|tag| t.has(tag));
     let outlines = [b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| t.has(tag));
-    if bitmaps || !outlines && (t.has(b"EBLC") || t.has(b"bloc")) {
+    // Glyphs without shapes are empty, but where they would be must be said.
+    let empty = t.has(b"loca") && !t.has(b"EBLC") && !t.has(b"bloc");
+    if bitmaps || !outlines && !empty {
         return None;
     }
     let head = t.get(b"head", 54)?;
@@ -217,9 +221,10 @@ fn read_face(file: &mut (impl Read + Seek), offset: u32) -> Option<FaceInfo> {
     let selection = os2.as_ref().map_or(0, |o| u16_at(o, 62));
     let from_hhea = [4, 6, 8].map(|i| i16_at(&hhea, i));
     let typo = os2.as_ref().map(|o| [68, 70, 72].map(|i| i16_at(o, i)));
+    let use_typo = selection & 128 != 0;
     let [ascent, descent, line_gap] = match (&os2, typo) {
         (Some(o), Some(typo)) => {
-            if selection & 128 != 0 {
+            if use_typo {
                 typo
             } else if from_hhea[0] != 0 || from_hhea[1] != 0 {
                 from_hhea
@@ -273,6 +278,7 @@ fn read_face(file: &mut (impl Read + Seek), offset: u32) -> Option<FaceInfo> {
         },
         has_family,
         line_height: line[0] - line[1],
+        shaper_ascent: if use_typo { line[0] } else { from_hhea[0] }.abs(),
         has_instructions,
         vmtx,
     })
@@ -309,7 +315,11 @@ impl OpenFace {
     }
     fn points(&self, glyph: Gid) -> Option<Points> {
         let mut points = Points::default();
-        self.font.outline_glyphs().get(glyph)?.draw_unscaled(DrawMemory::Scratch, &mut points).ok()?;
+        let outlines = self.font.outline_glyphs();
+        // In a font without shapes every glyph is an empty one.
+        if outlines.source().is_some() {
+            outlines.get(glyph)?.draw_unscaled(DrawMemory::Scratch, &mut points).ok()?;
+        }
         Some(points)
     }
     fn is_cff(&self) -> bool {
@@ -373,8 +383,7 @@ impl FontFuncs for Vertical<'_> {
     fn glyph_v_origin(&self, font: &ShaperFont, glyph: Gid) -> (i32, i32) {
         let mut asked = self.asked.borrow_mut();
         let y = if self.plain.get(asked.len() / GROUP).is_some_and(|&p| p) {
-            let line = font.metrics().h_line();
-            line.map_or(self.face.info.metrics.units_per_em * 0.8, |l| l.ascender.round().to_f64()) as i32
+            self.face.info.shaper_ascent
         } else {
             self.face.vertical_top(glyph)
         };
@@ -655,5 +664,28 @@ impl FontProvider for SystemFontProvider {
         let points = self.handle(font).face.points(Gid::new(glyph)).unwrap_or_default();
         let contours = points.0.iter().map(|c| flatten(c, segs_per_curve.max(1)));
         contours.filter(|c| c.len() >= 3).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_cannot_be_read_is_passed_over() {
+        // The first ends after the table, the second is empty.
+        let records = [[3, 1, 0x409, 1, 4, 99], [3, 1, 0x409, 1, 0, 0], [3, 1, 0x409, 1, 4, 0]];
+        let mut table: Vec<u16> = vec![0, 3, 6 + 12 * 3];
+        table.extend(records.concat());
+        table.extend(['A' as u16, 'é' as u16]);
+        let table: Vec<u8> = table.into_iter().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(name(&table, 1).as_deref(), Some("A?"));
+        assert_eq!(name(&table, 2), None);
+    }
+    #[test]
+    fn a_contour_that_is_not_whole_is_not_drawn() {
+        assert!(flatten(&[], 4).is_empty());
+        let on = (0, 0, PointFlags::on_curve());
+        assert!(flatten(&[on, (5, 5, PointFlags::off_curve_cubic())], 4).is_empty());
     }
 }

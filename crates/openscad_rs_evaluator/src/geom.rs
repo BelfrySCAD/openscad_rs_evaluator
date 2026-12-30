@@ -111,7 +111,7 @@ impl Solid {
             _ => (self.clone(), *m),
         };
         // The library gives an empty mesh without an error for this one, which C++ does not.
-        if ![m.x, m.y, m.z, m.w].iter().all(|c| c.x.is_finite() && c.y.is_finite() && c.z.is_finite()) {
+        if ![m.x, m.y, m.z, m.w].iter().flat_map(|c| [c.x, c.y, c.z]).all(f64::is_finite) {
             return Manifold::make_empty(MeshError::NonFiniteVertex).into();
         }
         Solid::lazy(Lazy::Moved(of, m))
@@ -168,7 +168,7 @@ impl Solid {
             };
             let missing = |s: &Solid| match &*s.0.lazy.lock().unwrap() {
                 Some(Lazy::Moved(of, _)) if !of.is_built() => Some(of.clone()),
-                Some(Lazy::Op(..)) if !s.is_built() => Some(s.clone()),
+                Some(Lazy::Op(..)) => Some(s.clone()),
                 _ => None,
             };
             let mesh = match work {
@@ -373,7 +373,7 @@ impl Section {
         // A shape of holes alone has nothing to grow. "Clockwise" by more than the grid can explain.
         let grid = 10f64.powi(-PRECISION);
         let hole = |c: &SimplePolygon| {
-            let Some(&last) = c.last() else { return false };
+            let last = c.last().copied().unwrap_or_default();
             let (perimeter, _) = c.iter().fold((0.0, last), |(s, prev), &p| (s + length_2(p - prev), p));
             contour_area(c) < -(perimeter * grid)
         };
@@ -385,8 +385,8 @@ impl Section {
         }
         let arc = match join {
             c2::JoinType::Round => {
-                let n = if segments > 2 { segments } else { manifold_rust::types::Quality::get_circular_segments(delta) };
-                (manifold_rust::math::cos(std::f64::consts::PI / f64::from(n)) - 1.0) * -delta.abs()
+                debug_assert!(segments > 2);
+                (manifold_rust::math::cos(std::f64::consts::PI / f64::from(segments)) - 1.0) * -delta.abs()
             }
             _ => 0.0,
         };
@@ -410,5 +410,25 @@ pub fn error_name(e: MeshError) -> String {
     match e {
         MeshError::FaceIdWrongLength => "FaceIDWrongLength".into(),
         e => format!("{e:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tree_of_operations_is_built_whole() {
+        let cube = |x: f64| {
+            let at = Mat3x4 { w: Vec3::new(x, 0.0, 0.0), ..NO_TURN };
+            Solid::from(Manifold::cube(Vec3::new(2.0, 2.0, 2.0), false)).transform(&at)
+        };
+        let first = Solid::batch(OpType::Subtract, vec![cube(0.0), cube(1.0)]);
+        let near = |s: Solid, volume: f64| assert!((s.volume() - volume).abs() < 1e-9, "{}", s.volume());
+        near(Solid::batch(OpType::Subtract, vec![first, cube(-1.5)]), 2.0);
+        // One that was moved before it was built.
+        let far = Mat3x4 { w: Vec3::new(10.0, 0.0, 0.0), ..NO_TURN };
+        let moved = Solid::batch(OpType::Add, vec![cube(0.0), cube(1.0)]).transform(&far);
+        near(Solid::batch(OpType::Add, vec![moved, cube(0.0)]), 20.0);
     }
 }

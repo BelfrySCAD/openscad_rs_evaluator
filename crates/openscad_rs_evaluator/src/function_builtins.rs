@@ -331,7 +331,7 @@ fn power(a: f64, b: f64) -> f64 {
     }
 }
 fn cross(ev: &mut Evaluator, a: &Value, b: &Value, pos: Option<&Position>) -> Value {
-    let (Value::List(a), Value::List(b)) = (a, b) else { return Value::Undef };
+    let (Value::List(a), Value::List(b)) = (a, b) else { unreachable!("check_args() asks for lists") };
     if a.len() == 2 && b.len() == 2 {
         let n = |v: &Value| v.as_num().unwrap_or(0.0);
         return (n(&a[0]) * n(&b[1]) - n(&a[1]) * n(&b[0])).into();
@@ -405,7 +405,7 @@ fn lookup(ev: &mut Evaluator, key: f64, table: &Value, pos: Option<&Position>) -
         [Value::Num(k), Value::Num(x)] => Some((*k, *x)),
         _ => None,
     };
-    let Some(table) = table.as_list() else { return Value::Undef };
+    let Some(table) = always_some(table.as_list()) else { return Value::Undef }; // check_args() asks for one
     let Some(first) = table.first().and_then(row) else { return Value::Undef };
     let (mut low, mut high) = (first, first);
     for r in table.iter().skip(1).filter_map(row) {

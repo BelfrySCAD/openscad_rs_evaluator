@@ -28,7 +28,7 @@ pub(super) fn collect_flat(bodies: &[ColoredBody]) -> Result<Flat, String> {
     let dimension = top_level_dimension(bodies);
     let shown = || bodies.iter().filter(|b| !b.is_modifier_ghost());
     let solid = |b: &ColoredBody| {
-        b.section.is_none() && (b.is_display_only() || b.body.as_ref().is_some_and(|s| !s.is_empty()))
+        b.is_display_only() || b.body.as_ref().is_some_and(|s| !s.is_empty())
     };
     if dimension == Some(3) || dimension.is_none() && shown().any(solid) {
         return Err(NOT_2D.into());

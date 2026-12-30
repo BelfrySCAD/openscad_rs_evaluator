@@ -10,7 +10,7 @@ use crate::export_csg::keeps_bodies_for_csg;
 use crate::geom::*;
 use crate::manifold_cache::{cache_key, CachedSubtree};
 use crate::value::Value;
-use openscad_rs_parser::NodeRef;
+use openscad_rs_parser::{always_some, NodeRef};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -97,7 +97,8 @@ impl Evaluator {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             for c in &n.children {
-                if let Some(key) = self.node_cache_key(c)? {
+                // What keeps a node out of the cache keeps those above it out too.
+                if let Some(key) = always_some(self.node_cache_key(c)?) {
                     cache.touch(&key);
                     if c.kind == "offset" || keeps_bodies_for_csg(c) {
                         c.bodies.replace(cache.get(&key).map(|hit| hit.bodies).unwrap_or_default());
@@ -157,7 +158,8 @@ impl Evaluator {
                 self.report_cached_profiles(n);
             }
             let mut bodies = hit.bodies;
-            if let Some(node) = n.node.as_ref().filter(|_| !self.measuring()) {
+            // Measuring is without a cache, and the tree is made of nodes of the script.
+            if let Some(node) = always_some(n.node.as_ref()) {
                 let producer = self.cache_producer.get(key).cloned();
                 self.restamp_cached_ids(&mut bodies, n, node, producer.as_ref(), &hit.attribution);
             }
@@ -221,7 +223,7 @@ impl Evaluator {
             let attribution = self.mint_log[f.mint_start..].iter().filter_map(place).collect();
             let bodies = n.bodies.borrow().clone();
             cache.put(key, CachedSubtree { bodies, warnings, attribution });
-            if let Some(node) = &n.node {
+            if let Some(node) = always_some(n.node.as_ref()) {
                 self.cache_producer.insert(key.clone(), node.clone());
             }
         }
@@ -362,7 +364,7 @@ impl Evaluator {
                 });
                 mesh.run_original_id[run] = fresh;
             }
-            if reuse || mesh.run_original_id.is_empty() {
+            if reuse {
                 continue;
             }
             let body = Solid::from_mesh64(&mesh);
@@ -409,7 +411,7 @@ impl Evaluator {
     }
     fn tag_sections(&mut self, bodies: &mut [ColoredBody], node: &NodeRef, chain: Option<u32>) {
         for cb in bodies {
-            if cb.section.is_some() && cb.body.is_none() && cb.section_id.is_none() {
+            if cb.section.is_some() && cb.section_id.is_none() {
                 let id = reserve_id();
                 self.tag_id(id, node, cb.color, chain);
                 cb.section_id = Some(id);
@@ -442,7 +444,7 @@ impl Evaluator {
 
     /// `geometry_ms`: `None` when no geometry was asked for.
     pub(crate) fn report_profile(&self, n: &CsgNode, geometry_ms: Option<f64>, cached: bool) {
-        let Some(node) = &n.node else { return };
+        let Some(node) = always_some(n.node.as_ref()) else { return };
         let label = profile_label(param(&n.params, "label"), node);
         let script_ms = n.profile_script_ms.unwrap_or(0.0);
         let script = format_ms(script_ms);

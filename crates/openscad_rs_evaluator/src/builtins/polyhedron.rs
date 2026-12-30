@@ -64,9 +64,7 @@ fn ear_clip(verts: &[Point], face: &[usize], out: &mut Vec<usize>) {
     let inside = |[a, b, c]: [usize; 3], p: usize| {
         [(a, b), (b, c), (c, a)].iter().all(|(from, to)| cross_at(flat[*from], flat[*to], flat[p]) > 1e-12)
     };
-    let mut guard = 0;
-    while left.len() > 3 && guard < n * n {
-        guard += 1;
+    while left.len() > 3 {
         let ear = |i: usize| [left[(i + left.len() - 1) % left.len()], left[i], left[(i + 1) % left.len()]];
         let mut best = None;
         let mut best_score = -1.0;
@@ -273,7 +271,7 @@ fn describe_fault(mesh: &MeshGL64) -> (String, bool) {
     if let Some((count, first)) = find(&|all, _| all % 2 != 0) {
         return (format!("mesh is not closed -- {count} boundary edge(s), {first}"), true);
     }
-    if let Some((count, first)) = find(&|all, up| all % 2 == 0 && up * 2 != all) {
+    if let Some((count, first)) = find(&|all, up| up * 2 != all) {
         let text = format!(
             "faces are not consistently wound -- {count} edge(s) run the same way by both faces sharing them, {first}; \
              reverse the point order of the faces on one side of it"
@@ -327,4 +325,15 @@ pub fn generate_polyhedron(
         e => ev.warn(&format!("polyhedron: {}; geometry discarded", error_name(e)), Some(node.position())),
     }
     Ok(vec![ev.tag_generated(body, node, color)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_triangle_that_is_a_point_is_not_square() {
+        let p = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(squareness(p, p, p), 0.0);
+    }
 }

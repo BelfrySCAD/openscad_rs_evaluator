@@ -131,7 +131,7 @@ fn live_slots(f: &VmFrame, mut each: impl FnMut(usize)) {
         return; // a parameter's default
     }
     for (i, (start, end)) in f.chunk().slot_ranges.iter().enumerate().take(f.slots.len()) {
-        if (*start..*end).contains(&(f.pc as i32)) && *start >= 0 {
+        if (*start..*end).contains(&(f.pc as i32)) {
             each(i);
         }
     }
@@ -180,7 +180,7 @@ impl Evaluator {
         }
     }
     pub(crate) fn profile_exit(&mut self, h: ProfileHandle) {
-        let Some(p) = &mut self.profiler else { return };
+        let Some(p) = always_some(self.profiler.as_mut()) else { return }; // it gave the handle
         let elapsed = h.start.elapsed().as_secs_f64();
         let own = elapsed - p.child_time.pop().unwrap_or(0.0);
         let site = p.sites.get_mut(&h.site).expect("its call was counted");

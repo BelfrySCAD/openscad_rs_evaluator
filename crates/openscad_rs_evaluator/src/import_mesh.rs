@@ -2,6 +2,7 @@
 
 use crate::import_text::*;
 use crate::zip_stored::{read_stored_zip_entry, read_stored_zip_entry_by_suffix};
+use openscad_rs_parser::always;
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -201,10 +202,10 @@ fn number_attr<'a>(tag: &'a str, name: &str) -> &'a str {
     let value = tag.split_once(&format!("{name}=\"")).and_then(|(_, rest)| rest.split_once('"'));
     value.map_or("0", |(v, _)| v)
 }
-/// White space must come before the name: `id` is no part of `objectid`.
+/// White space must come before the name: `id` is no part of `objectid`. `tag` begins with its `<`.
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let needle = format!("{name}=\"");
-    let own = |(at, _): &(usize, &str)| *at > 0 && is_space(tag.as_bytes()[at - 1]);
+    let own = |(at, _): &(usize, &str)| always(*at > 0) && is_space(tag.as_bytes()[at - 1]);
     let (at, _) = tag.match_indices(&needle).find(own)?;
     tag[at + needle.len()..].split_once('"').map(|(v, _)| v)
 }

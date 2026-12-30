@@ -52,7 +52,7 @@ pub fn declared_in_module(decl: &Node, scopes: &ScopeTable) -> bool {
 /// A reference to a function or module declared in a module keeps the variables of the running call
 /// of that module.
 pub(crate) fn bind_reference(v: Value, ctx: &EvalContext) -> Value {
-    let Value::Closure(c) = &v else { return v };
+    let Value::Closure(c) = &v else { unreachable!("a reference is to a function or module") };
     let decl = c.decl.as_ref().or(c.module_decl.as_ref());
     let Some(decl) = decl.filter(|d| declared_in_module(d, &ctx.scopes.borrow())) else { return v };
     let captured_let = ctx.scope_of(decl).and_then(|s| ctx.let_.body_level(s));
@@ -482,7 +482,7 @@ impl Evaluator {
         let Some(caller) = ctx.children_caller_ctx.clone() else { return Ok(None) };
         let mut inner = caller.child_ctx(CtxOverrides::default());
         inner.via_children = true;
-        let passes = |k: &str| k.starts_with('$') && k != "$children" && k != "$parent_modules";
+        let passes = |k: &str| k != "$children" && k != "$parent_modules";
         // Every context of a run has the same storage of $-variables.
         let merge = |src: &DynEntry, dst: Option<&DynEntry>| DynEntry {
             value: src.value.clone(),

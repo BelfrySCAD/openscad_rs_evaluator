@@ -112,6 +112,10 @@ fn BcovOperators__AWarningNamesTheOperandsAsTheyWereCompared() {
             &["WARNING: undefined operation (undefined < bool)\n\tin vector comparison at index 1\n\tin vector comparison at index 0\n\tin vector comparison at index 1 in file <string>, line 1", "ECHO: undef"],
         ),
         (
+            "echo([[1]] < [1]);",
+            &["WARNING: undefined operation (vector < number)\n\tin vector comparison at index 0 in file <string>, line 1", "ECHO: undef"],
+        ),
+        (
             "echo([1] <= [0:2]);",
             &["WARNING: undefined operation (vector <= range) in file <string>, line 1", "ECHO: undef"],
         ),
