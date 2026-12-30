@@ -1326,7 +1326,8 @@ mod tests {
         assert!(lost_pieces(&[cube.clone()], &cube, true, 1e-9).is_empty());
     }
     #[test]
-    fn a_piece_that_was_lost_is_added_again_three_times_at_most() {
+    #[allow(non_snake_case)]
+    fn Offset3D__APieceTheUnionLostIsAddedAgainThreeTimesAtMost() {
         let cube = Solid::from(Manifold::cube(Vec3::new(1.0, 1.0, 1.0), false));
         let tries = std::cell::Cell::new(0);
         let join = |a: Solid, b: &Solid| {
