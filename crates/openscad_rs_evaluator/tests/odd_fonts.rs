@@ -42,6 +42,10 @@ struct Font {
     vertical: bool,
     /// (platform, encoding, language) of the names.
     names: [i32; 3],
+    /// Names before that one: (platform, encoding, language, ID) and the text.
+    others: &'static [([i32; 4], &'static str)],
+    /// `fsSelection` in `OS/2`.
+    selection: i32,
     units: i32,
     /// How far the cubic glyphs are moved down.
     down: i32,
@@ -58,16 +62,22 @@ impl Font {
         hmtx.extend(u16s(&[0; GLYPHS as usize - 1]));
         let mut os2 = u16s(&[4, 500, 400, 5]);
         os2.resize(62, 0);
-        os2.extend(u16s(&[64, 65, 68]));
+        os2.extend(u16s(&[self.selection, 65, 68]));
         os2.extend(u16s(&[self.heights[1][0], self.heights[1][1], 0, self.heights[2][0], self.heights[2][1]]));
         os2.resize(96, 0);
         let [platform, encoding, language] = self.names;
-        let text: Vec<u8> = match platform {
-            1 => self.family.bytes().collect(),
-            _ => self.family.bytes().flat_map(|b| [0, b]).collect(),
-        };
-        let mut name = u16s(&[0, 1, 18, platform, encoding, language, 1, text.len() as i32, 0]);
-        name.extend(text);
+        let names = [self.others, &[([platform, encoding, language, 1], self.family)]].concat();
+        let mut name = u16s(&[0, names.len() as i32, 6 + 12 * names.len() as i32]);
+        let mut texts: Vec<u8> = vec![];
+        for ([platform, encoding, language, id], text) in names {
+            let text: Vec<u8> = match platform {
+                1 => text.bytes().collect(),
+                _ => text.bytes().flat_map(|b| [0, b]).collect(),
+            };
+            name.extend(u16s(&[platform, encoding, language, id, text.len() as i32, texts.len() as i32]));
+            texts.extend(text);
+        }
+        name.extend(texts);
         // Format 4: A to D are the glyphs 1 to 4, and E one that is not there.
         let cmap = u16s(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 69, 0xFFFF, 0, 65, 0xFFFF, -64, 1, 0, 0]);
         let mut out = vec![
@@ -178,6 +188,8 @@ fn write_fonts(dir: &Path) {
         heights: [[800, -200], [700, -300], [900, 100]],
         vertical: false,
         names: [3, 1, 0x409],
+        others: &[],
+        selection: 64,
         units: UNITS,
         down: 0,
     };
@@ -191,6 +203,14 @@ fn write_fonts(dir: &Path) {
     save("cubicv.otf", Font { vertical: true, ..font("Odd Cubic V") }.cff());
     save("line.ttf", Font { heights: [[0, -200], [700, -300], [900, 100]], ..font("Odd Line") }.truetype());
     save("typoline.ttf", Font { heights: [[0, 0], [0, -300], [900, 100]], ..font("Odd Typo Line") }.truetype());
+    // An English name comes before those in other languages, and one for the Mac does too.
+    let others = &[([3, 1, 0x407, 1], "Odd German"), ([3, 1, 0x40C, 1], "Odd French")];
+    save("english.ttf", Font { others, ..font("Odd English") }.truetype());
+    save("roman.ttf", Font { others, names: [1, 0, 0], ..font("Odd Roman") }.truetype());
+    // Name 21 is not for a family that says its others are as good.
+    let others = &[([3, 1, 0x409, 21], "Odd 21")];
+    save("name21.ttf", Font { others, ..font("Odd Not 21") }.truetype());
+    save("wws.ttf", Font { others, selection: 64 | 256, ..font("Odd WWS") }.truetype());
     // A reaches up to the line, and the others stay under it.
     save("low.otf", Font { down: 1800, ..font("Odd Low") }.cff());
     // Glyphs with nothing in them.
