@@ -382,12 +382,10 @@ impl VoronoiRoof {
         let focus = self.corner(corner);
         let line = &self.edges[side.source];
         let d = line.b - line.a;
-        let mut n = Vec2::new(-d.y, d.x) / length_2(d);
-        let mut h = dot2(focus - line.a, n);
-        // The inside, where every curve asked for is, is on the left of the line.
-        if never(h < 0.0) {
-            (n, h) = (-n, -h);
-        }
+        let n = Vec2::new(-d.y, d.x) / length_2(d);
+        // By rounding the corner can come out on the right of the line.
+        let side = dot2(focus - line.a, n);
+        let (n, h) = (n * side.signum(), side.abs());
         if h < Self::TOLERANCE {
             return None;
         }
