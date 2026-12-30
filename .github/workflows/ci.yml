@@ -13,7 +13,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       # A release PR changes only the version, which no test can see.
-      - name: Is this only a version bump?
+      - &gate
+        name: Is this only a version bump?
         id: gate
         if: github.event_name == 'pull_request'
         shell: bash
@@ -34,6 +35,19 @@ jobs:
       - name: Test
         if: steps.gate.outputs.skip != 'true'
         run: cargo test --no-fail-fast --workspace --exclude openscad_rs_evaluator_py --exclude openscad_rs_evaluator_wasm
+
+  # Every branch outcome taken by a test, or marked as impossible: see CLAUDE.md.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - *gate
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip != 'true'
+      - name: Every branch has a test
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          rustup component add llvm-tools
+          tools/coverage.py
 
   wasm:
     runs-on: ubuntu-latest
