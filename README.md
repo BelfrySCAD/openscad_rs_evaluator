@@ -1,5 +1,7 @@
 # openscad_rs_evaluator
 
+[![Branch coverage: 100%](https://img.shields.io/badge/branch_coverage-100%25-brightgreen)](https://github.com/BelfrySCAD/openscad_rs_evaluator/actions/workflows/ci.yml)
+
 A Rust port of [`openscad_cpp_evaluator`](https://github.com/BelfrySCAD/openscad_cpp_evaluator) and
 its parser, [`openscad_cpp_parser`](https://github.com/BelfrySCAD/openscad_cpp_parser). It runs
 OpenSCAD scripts and makes 3D geometry, ready to export to STL, OBJ, OFF, 3MF and more, or to hand
